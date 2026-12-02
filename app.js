@@ -1,0 +1,1040 @@
+(function () {
+  'use strict';
+
+  const DATA = window.MAYUAN_DATA;
+  const STORAGE_KEY = 'mayuan_quiz_state_v1';
+  const LETTERS = ['A', 'B', 'C', 'D'];
+
+  const allMcqs = DATA.chapters.flatMap((c) => c.questions);
+  const mcqById = Object.fromEntries(allMcqs.map((q) => [q.id, q]));
+
+  function loadStore() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          history: parsed.history || {},
+          wrongIds: parsed.wrongIds || [],
+          favIds: parsed.favIds || [],
+          saMastered: parsed.saMastered || [],
+          saDrafts: parsed.saDrafts || {},
+          kpMastered: parsed.kpMastered || []
+        };
+      }
+    } catch (e) {
+      // ignore storage errors
+    }
+    return {
+      history: {},
+      wrongIds: [],
+      favIds: [],
+      saMastered: [],
+      saDrafts: {},
+      kpMastered: []
+    };
+  }
+
+  let store = loadStore();
+
+  function saveStore() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    } catch (e) {
+      // ignore storage errors
+    }
+  }
+
+  // Runtime UI state
+  const state = {
+    tab: 'quiz', // quiz | mock | wrong | short | keypoints
+    // Quiz state
+    quizChapterId: 'all',
+    quizMode: 'instant', // instant | exam
+    quizShuffle: false,
+    quizList: [],
+    quizIndex: 0,
+    quizAnswers: {}, // { qId: 'A' }
+    quizSubmitted: false,
+    // Mock exam state
+    mockActive: false,
+    mockQuestions: [],
+    mockShortAnswers: [],
+    mockAnswers: {},
+    mockSubmitted: false,
+    mockIndex: 0,
+    mockSecondsLeft: 30 * 60,
+    mockTimer: null,
+    mockRevealedSa: {},
+    // Wrong / Fav state
+    wrongSubTab: 'wrong', // wrong | fav
+    wrongIndex: 0,
+    wrongAnswers: {},
+    // Short answer state
+    saFilter: 'all', // all | todo | done
+    saRevealed: {},
+    // Keypoints state
+    kpChapter: 'all',
+    kpPriorityOnly: false,
+    kpSearch: '',
+    kpMask: false,
+    kpRevealedQuotes: {}
+  };
+
+  function shuffleArray(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function buildQuizList() {
+    let list =
+      state.quizChapterId === 'all'
+        ? allMcqs.slice()
+        : (DATA.chapters.find((c) => c.id === state.quizChapterId)?.questions || []).slice();
+    if (state.quizShuffle) {
+      list = shuffleArray(list);
+    }
+    state.quizList = list;
+    state.quizIndex = 0;
+    state.quizAnswers = {};
+    state.quizSubmitted = false;
+  }
+
+  buildQuizList();
+
+  function recordMcqResult(q, chosenLetter) {
+    const isCorrect = chosenLetter === q.answer;
+    store.history[q.id] = { selected: chosenLetter, isCorrect };
+    if (!isCorrect && !store.wrongIds.includes(q.id)) {
+      store.wrongIds.push(q.id);
+    }
+    saveStore();
+  }
+
+  function toggleFav(qId) {
+    const idx = store.favIds.indexOf(qId);
+    if (idx === -1) store.favIds.push(qId);
+    else store.favIds.splice(idx, 1);
+    saveStore();
+    render();
+  }
+
+  function removeWrong(qId) {
+    store.wrongIds = store.wrongIds.filter((id) => id !== qId);
+    saveStore();
+    render();
+  }
+
+  function getStats() {
+    const doneCount = Object.keys(store.history).length;
+    const correctCount = Object.values(store.history).filter((x) => x.isCorrect).length;
+    const acc = doneCount ? Math.round((correctCount / doneCount) * 100) : 0;
+    return {
+      doneCount,
+      totalMcq: allMcqs.length,
+      acc,
+      wrongCount: store.wrongIds.length,
+      favCount: store.favIds.length,
+      saDone: store.saMastered.length,
+      saTotal: DATA.shortAnswers.length,
+      kpDone: store.kpMastered.length,
+      kpTotal: DATA.keyPoints.reduce((s, c) => s + c.topics.length, 0)
+    };
+  }
+
+  function renderNav() {
+    const st = getStats();
+    const tabs = [
+      { id: 'quiz', label: '章节刷题', count: `${st.doneCount}/${st.totalMcq}` },
+      { id: 'mock', label: '模拟自测' },
+      { id: 'wrong', label: '错题/收藏', count: st.wrongCount },
+      { id: 'short', label: '简答题', count: `${st.saDone}/${st.saTotal}` },
+      { id: 'keypoints', label: '教材重点', count: `${st.kpDone}/${st.kpTotal}` }
+    ];
+    const nav = document.getElementById('navTabs');
+    nav.innerHTML = tabs
+      .map(
+        (t) => `
+      <button class="nav-tab ${state.tab === t.id ? 'active' : ''}" data-tab="${t.id}">
+        ${t.label}
+        ${t.count !== undefined ? `<span class="pill-count">${t.count}</span>` : ''}
+      </button>
+    `
+      )
+      .join('');
+
+    nav.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.dataset.tab;
+        render();
+      });
+    });
+  }
+
+  function renderStatsStrip() {
+    const st = getStats();
+    return `
+      <section class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">单选刷题进度</div>
+          <div class="stat-value">${st.doneCount} / ${st.totalMcq}</div>
+          <div class="stat-sub">累计正确率 ${st.acc}%</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">错题本 / 收藏</div>
+          <div class="stat-value">${st.wrongCount} / ${st.favCount}</div>
+          <div class="stat-sub">答错自动收录到错题本</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">简答题掌握</div>
+          <div class="stat-value">${st.saDone} / ${st.saTotal}</div>
+          <div class="stat-sub">支持自写草稿与对比答案</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">教材重点背诵</div>
+          <div class="stat-value">${st.kpDone} / ${st.kpTotal}</div>
+          <div class="stat-sub">含【优先背诵】与遮罩模式</div>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderMcqCard(q, idx, total, chosen, showResult, onSelect, extraActionsHtml) {
+    const isFav = store.favIds.includes(q.id);
+    const isWrong = store.wrongIds.includes(q.id);
+    const answered = Boolean(chosen);
+    const reveal = showResult && answered;
+
+    const optionsHtml = q.options
+      .map((opt, i) => {
+        const letter = LETTERS[i];
+        let cls = 'option-btn';
+        if (reveal) {
+          if (letter === q.answer) cls += ' correct';
+          else if (letter === chosen) cls += ' wrong';
+        } else if (chosen === letter) {
+          cls += ' selected';
+        }
+        return `
+        <button class="${cls}" data-opt="${letter}" ${reveal && state.quizMode === 'instant' && state.tab === 'quiz' ? '' : ''}>
+          <span class="option-key">${letter}</span>
+          <span>${escapeHtml(opt)}</span>
+        </button>
+      `;
+      })
+      .join('');
+
+    let feedbackHtml = '';
+    if (reveal) {
+      const ok = chosen === q.answer;
+      feedbackHtml = `
+        <div class="feedback-box ${ok ? 'ok' : 'err'}">
+          ${ok ? '<strong>回答正确！</strong>' : `<strong>回答错误。</strong>你的选择：${chosen}，`}
+          正确答案：<strong>${q.answer}</strong>（${escapeHtml(q.options[LETTERS.indexOf(q.answer)])}）
+        </div>
+        ${
+          q.explanation
+            ? `<div class="explain-box"><div class="explain-title">📖 题目解析</div><div class="explain-text">${escapeHtml(q.explanation)}</div></div>`
+            : ''
+        }
+      `;
+    }
+
+    return `
+      <div class="card">
+        <div class="quiz-toolbar">
+          <div class="toolbar-group">
+            <span class="badge badge-chap">${escapeHtml(q.chapter)}</span>
+            <span style="font-size:13px;color:var(--text-muted);font-weight:600;">第 ${idx + 1} / ${total} 题（原题 #${q.num}）</span>
+            ${isWrong ? '<span class="badge badge-warn">在错题本中</span>' : ''}
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="btnFav">${isFav ? '★ 已收藏' : '☆ 收藏'}</button>
+            ${extraActionsHtml || ''}
+          </div>
+        </div>
+        <div class="question-stem">${escapeHtml(q.stem)}</div>
+        <div class="options-list" id="optionsList">${optionsHtml}</div>
+        ${feedbackHtml}
+        <div class="quiz-footer">
+          <div class="toolbar-group">
+            <button class="btn" id="btnPrev" ${idx === 0 ? 'disabled' : ''}>← 上一题</button>
+            <button class="btn btn-primary" id="btnNext" ${idx >= total - 1 ? 'disabled' : ''}>下一题 →</button>
+          </div>
+          <span class="kbd-hint">快捷键：A-D / 1-4 选答案，← / → 切题</span>
+        </div>
+      </div>
+    `;
+  }
+
+  // ================= TAB 1: QUIZ =================
+  function renderQuizTab(root) {
+    const chaptersHtml = [
+      { id: 'all', title: '全部章节合集', questions: allMcqs },
+      ...DATA.chapters
+    ]
+      .map((c) => {
+        const done = c.questions.filter((q) => store.history[q.id]).length;
+        const pct = Math.round((done / c.questions.length) * 100);
+        return `
+        <button class="chapter-item ${state.quizChapterId === c.id ? 'active' : ''}" data-chap="${c.id}">
+          <div class="chapter-name">${escapeHtml(c.title)}</div>
+          <div class="chapter-meta">
+            <span>共 ${c.questions.length} 题</span>
+            <span>已做 ${done} 题 (${pct}%)</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </button>
+      `;
+      })
+      .join('');
+
+    const q = state.quizList[state.quizIndex];
+    const chosen = state.quizAnswers[q.id];
+    const showResult = state.quizMode === 'instant' || state.quizSubmitted;
+
+    const sheetHtml = state.quizList
+      .map((item, i) => {
+        const ans = state.quizAnswers[item.id];
+        let cls = 'sheet-btn';
+        if (i === state.quizIndex) cls += ' current';
+        if (ans) {
+          if (showResult) {
+            cls += ans === item.answer ? ' correct' : ' wrong';
+          } else {
+            cls += ' answered';
+          }
+        }
+        return `<button class="${cls}" data-idx="${i}">${i + 1}</button>`;
+      })
+      .join('');
+
+    let examSummary = '';
+    if (state.quizMode === 'exam' && state.quizSubmitted) {
+      const answered = state.quizList.filter((x) => state.quizAnswers[x.id]).length;
+      const correct = state.quizList.filter((x) => state.quizAnswers[x.id] === x.answer).length;
+      const score = Math.round((correct / state.quizList.length) * 100);
+      examSummary = `
+        <div class="feedback-box ok" style="margin-bottom:16px;">
+          <strong>本轮自测已交卷！</strong>作答 ${answered}/${state.quizList.length} 题，答对 <strong>${correct}</strong> 题，得分 <strong>${score}</strong> 分。错题已自动加入错题本。
+        </div>
+      `;
+    }
+
+    root.innerHTML = `
+      ${renderStatsStrip()}
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header">
+          <div class="card-title">选择练习章节</div>
+          <div class="toolbar-group">
+            <button class="toggle-chip ${state.quizMode === 'instant' ? 'active' : ''}" data-mode="instant">即时判题模式</button>
+            <button class="toggle-chip ${state.quizMode === 'exam' ? 'active' : ''}" data-mode="exam">交卷自测模式</button>
+            <button class="toggle-chip ${state.quizShuffle ? 'active' : ''}" id="btnShuffle">乱序出题</button>
+            <button class="btn btn-sm" id="btnResetProgress">清空刷题记录</button>
+          </div>
+        </div>
+        <div class="chapter-grid" id="chapterGrid">${chaptersHtml}</div>
+      </div>
+
+      ${examSummary}
+
+      <div class="quiz-layout">
+        <div id="quizMain">
+          ${renderMcqCard(q, state.quizIndex, state.quizList.length, chosen, showResult)}
+        </div>
+        <aside class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div class="card-title" style="font-size:15px;">答题卡 (${state.quizList.length} 题)</div>
+            ${
+              state.quizMode === 'exam' && !state.quizSubmitted
+                ? `<button class="btn btn-primary btn-sm" id="btnSubmitExam">交卷</button>`
+                : `<button class="btn btn-sm" id="btnRestartQuiz">重刷本组</button>`
+            }
+          </div>
+          <div class="sheet-grid" id="sheetGrid">${sheetHtml}</div>
+          <div class="sheet-legend">
+            <span><i class="legend-dot" style="background:var(--success-soft);border:1px solid var(--success)"></i>正确</span>
+            <span><i class="legend-dot" style="background:var(--danger-soft);border:1px solid var(--danger)"></i>错误</span>
+            <span><i class="legend-dot" style="background:var(--surface-alt);border:1px solid var(--border)"></i>未答</span>
+          </div>
+        </aside>
+      </div>
+    `;
+
+    root.querySelectorAll('[data-chap]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.quizChapterId = btn.dataset.chap;
+        buildQuizList();
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.quizMode = btn.dataset.mode;
+        buildQuizList();
+        render();
+      });
+    });
+
+    document.getElementById('btnShuffle').addEventListener('click', () => {
+      state.quizShuffle = !state.quizShuffle;
+      buildQuizList();
+      render();
+    });
+
+    document.getElementById('btnResetProgress').addEventListener('click', () => {
+      if (confirm('确定要清空所有刷题记录、错题本和背诵标记吗？')) {
+        localStorage.removeItem(STORAGE_KEY);
+        store = loadStore();
+        buildQuizList();
+        render();
+      }
+    });
+
+    root.querySelectorAll('#optionsList [data-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.quizMode === 'exam' && state.quizSubmitted) return;
+        const letter = btn.dataset.opt;
+        state.quizAnswers[q.id] = letter;
+        if (state.quizMode === 'instant') {
+          recordMcqResult(q, letter);
+        }
+        render();
+      });
+    });
+
+    document.getElementById('btnFav').addEventListener('click', () => toggleFav(q.id));
+    document.getElementById('btnPrev').addEventListener('click', () => {
+      if (state.quizIndex > 0) {
+        state.quizIndex--;
+        render();
+      }
+    });
+    document.getElementById('btnNext').addEventListener('click', () => {
+      if (state.quizIndex < state.quizList.length - 1) {
+        state.quizIndex++;
+        render();
+      }
+    });
+
+    root.querySelectorAll('#sheetGrid [data-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.quizIndex = Number(btn.dataset.idx);
+        render();
+      });
+    });
+
+    const submitBtn = document.getElementById('btnSubmitExam');
+    if (submitBtn) {
+      submitBtn.addEventListener('click', () => {
+        state.quizSubmitted = true;
+        state.quizList.forEach((item) => {
+          if (state.quizAnswers[item.id]) {
+            recordMcqResult(item, state.quizAnswers[item.id]);
+          }
+        });
+        render();
+      });
+    }
+
+    const restartBtn = document.getElementById('btnRestartQuiz');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', () => {
+        buildQuizList();
+        render();
+      });
+    }
+  }
+
+  // ================= TAB 2: MOCK EXAM =================
+  function formatTime(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function startMockExam() {
+    if (state.mockTimer) clearInterval(state.mockTimer);
+    state.mockActive = true;
+    state.mockQuestions = shuffleArray(allMcqs).slice(0, 30);
+    state.mockShortAnswers = shuffleArray(DATA.shortAnswers).slice(0, 3);
+    state.mockAnswers = {};
+    state.mockSubmitted = false;
+    state.mockIndex = 0;
+    state.mockSecondsLeft = 30 * 60;
+    state.mockRevealedSa = {};
+
+    state.mockTimer = setInterval(() => {
+      if (state.mockSubmitted) {
+        clearInterval(state.mockTimer);
+        return;
+      }
+      state.mockSecondsLeft--;
+      const timerEl = document.getElementById('mockTimerDisplay');
+      if (timerEl) timerEl.textContent = formatTime(Math.max(0, state.mockSecondsLeft));
+      if (state.mockSecondsLeft <= 0) {
+        submitMockExam();
+      }
+    }, 1000);
+    render();
+  }
+
+  function submitMockExam() {
+    state.mockSubmitted = true;
+    if (state.mockTimer) clearInterval(state.mockTimer);
+    state.mockQuestions.forEach((q) => {
+      if (state.mockAnswers[q.id]) {
+        recordMcqResult(q, state.mockAnswers[q.id]);
+      }
+    });
+    render();
+  }
+
+  function renderMockTab(root) {
+    if (!state.mockActive) {
+      root.innerHTML = `
+        <div class="card" style="max-width:680px;margin:20px auto;text-align:center;padding:36px 24px;">
+          <h2 style="margin-bottom:10px;">全真模拟自测</h2>
+          <p style="color:var(--text-muted);margin-bottom:22px;">
+            系统将从题库中随机抽取 <strong>30 道单项选择题</strong> + <strong>3 道简答题</strong>，限时 30 分钟。<br/>
+            交卷后自动批改选择题、统计各章正确率，并将错题自动收录至错题本。
+          </p>
+          <button class="btn btn-primary" id="btnStartMock" style="padding:11px 26px;font-size:16px;">开始模拟考试</button>
+        </div>
+      `;
+      document.getElementById('btnStartMock').addEventListener('click', startMockExam);
+      return;
+    }
+
+    const q = state.mockQuestions[state.mockIndex];
+    const chosen = state.mockAnswers[q.id];
+
+    let resultBanner = '';
+    if (state.mockSubmitted) {
+      const correct = state.mockQuestions.filter((x) => state.mockAnswers[x.id] === x.answer).length;
+      const score = Math.round((correct / state.mockQuestions.length) * 100);
+      resultBanner = `
+        <div class="feedback-box ok" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <strong>模拟考已交卷！</strong>单选答对 <strong>${correct} / ${state.mockQuestions.length}</strong> 题，折合客观题得分 <strong>${score} 分</strong>。
+          </div>
+          <button class="btn btn-primary btn-sm" id="btnRetryMock">再来一套模拟题</button>
+        </div>
+      `;
+    }
+
+    const sheetHtml = state.mockQuestions
+      .map((item, i) => {
+        const ans = state.mockAnswers[item.id];
+        let cls = 'sheet-btn';
+        if (i === state.mockIndex) cls += ' current';
+        if (ans) {
+          cls += state.mockSubmitted ? (ans === item.answer ? ' correct' : ' wrong') : ' answered';
+        }
+        return `<button class="${cls}" data-idx="${i}">${i + 1}</button>`;
+      })
+      .join('');
+
+    const mockSaHtml = state.mockShortAnswers
+      .map((sa, idx) => {
+        const rev = state.mockRevealedSa[sa.id];
+        return `
+          <div class="sa-card" style="margin-top:14px;">
+            <div class="sa-header">
+              <div class="sa-title">简答题 ${idx + 1}：${escapeHtml(sa.question)}</div>
+              <button class="btn btn-sm" data-msa="${sa.id}">${rev ? '隐藏参考答案' : '查看参考答案'}</button>
+            </div>
+            <textarea class="sa-draft" placeholder="在此输入你的答题要点..." data-msadraft="${sa.id}">${escapeHtml(store.saDrafts[sa.id] || '')}</textarea>
+            ${rev ? `<div class="sa-answer">${escapeHtml(sa.answer)}</div>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    root.innerHTML = `
+      ${resultBanner}
+      <div class="quiz-layout">
+        <div>
+          ${renderMcqCard(q, state.mockIndex, state.mockQuestions.length, chosen, state.mockSubmitted)}
+          <div class="card" style="margin-top:20px;">
+            <div class="card-title">附加简答题（3 题）</div>
+            ${mockSaHtml}
+          </div>
+        </div>
+        <aside class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <div class="card-title" style="font-size:15px;">模拟答题卡</div>
+              <div style="font-size:13px;color:var(--primary);font-weight:700;">剩余时间：<span id="mockTimerDisplay">${formatTime(Math.max(0, state.mockSecondsLeft))}</span></div>
+            </div>
+            ${
+              !state.mockSubmitted
+                ? `<button class="btn btn-primary btn-sm" id="btnSubmitMock">交卷</button>`
+                : `<button class="btn btn-sm" id="btnNewMockSide">重抽一套</button>`
+            }
+          </div>
+          <div class="sheet-grid" id="mockSheet">${sheetHtml}</div>
+        </aside>
+      </div>
+    `;
+
+    root.querySelectorAll('#optionsList [data-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.mockSubmitted) return;
+        state.mockAnswers[q.id] = btn.dataset.opt;
+        render();
+      });
+    });
+
+    document.getElementById('btnFav').addEventListener('click', () => toggleFav(q.id));
+    document.getElementById('btnPrev').addEventListener('click', () => {
+      if (state.mockIndex > 0) {
+        state.mockIndex--;
+        render();
+      }
+    });
+    document.getElementById('btnNext').addEventListener('click', () => {
+      if (state.mockIndex < state.mockQuestions.length - 1) {
+        state.mockIndex++;
+        render();
+      }
+    });
+
+    root.querySelectorAll('#mockSheet [data-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.mockIndex = Number(btn.dataset.idx);
+        render();
+      });
+    });
+
+    const btnSub = document.getElementById('btnSubmitMock');
+    if (btnSub) btnSub.addEventListener('click', submitMockExam);
+    const btnRetry = document.getElementById('btnRetryMock');
+    if (btnRetry) btnRetry.addEventListener('click', startMockExam);
+    const btnNewSide = document.getElementById('btnNewMockSide');
+    if (btnNewSide) btnNewSide.addEventListener('click', startMockExam);
+
+    root.querySelectorAll('[data-msa]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.msa;
+        state.mockRevealedSa[id] = !state.mockRevealedSa[id];
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-msadraft]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        store.saDrafts[ta.dataset.msadraft] = ta.value;
+        saveStore();
+      });
+    });
+  }
+
+  // ================= TAB 3: WRONG & FAVORITES =================
+  function renderWrongTab(root) {
+    const ids = state.wrongSubTab === 'wrong' ? store.wrongIds : store.favIds;
+    const list = ids.map((id) => mcqById[id]).filter(Boolean);
+
+    const headerHtml = `
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="toolbar-group">
+            <button class="toggle-chip ${state.wrongSubTab === 'wrong' ? 'active' : ''}" data-sub="wrong">错题本 (${store.wrongIds.length})</button>
+            <button class="toggle-chip ${state.wrongSubTab === 'fav' ? 'active' : ''}" data-sub="fav">收藏夹 (${store.favIds.length})</button>
+          </div>
+          ${
+            state.wrongSubTab === 'wrong' && list.length
+              ? `<button class="btn btn-sm" id="btnClearWrong">清空错题本</button>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+
+    if (!list.length) {
+      root.innerHTML =
+        headerHtml +
+        `<div class="card empty-state">${
+          state.wrongSubTab === 'wrong'
+            ? '目前还没有错题记录，去“章节刷题”练练手吧！'
+            : '还没有收藏任何题目，刷题时点击右上角“☆ 收藏”即可加入这里。'
+        }</div>`;
+      bindWrongSubTabs(root);
+      return;
+    }
+
+    if (state.wrongIndex >= list.length) state.wrongIndex = 0;
+    const q = list[state.wrongIndex];
+    const chosen = state.wrongAnswers[q.id];
+    const extraBtn =
+      state.wrongSubTab === 'wrong'
+        ? `<button class="btn btn-sm" id="btnRemoveWrong">✓ 已掌握，移出错题本</button>`
+        : '';
+
+    const sheetHtml = list
+      .map((item, i) => {
+        const ans = state.wrongAnswers[item.id];
+        let cls = 'sheet-btn';
+        if (i === state.wrongIndex) cls += ' current';
+        if (ans) cls += ans === item.answer ? ' correct' : ' wrong';
+        return `<button class="${cls}" data-idx="${i}">${i + 1}</button>`;
+      })
+      .join('');
+
+    root.innerHTML = `
+      ${headerHtml}
+      <div class="quiz-layout">
+        <div>
+          ${renderMcqCard(q, state.wrongIndex, list.length, chosen, true, null, extraBtn)}
+        </div>
+        <aside class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div class="card-title" style="font-size:15px;">题目列表 (${list.length})</div>
+          </div>
+          <div class="sheet-grid" id="wrongSheet">${sheetHtml}</div>
+        </aside>
+      </div>
+    `;
+
+    bindWrongSubTabs(root);
+
+    root.querySelectorAll('#optionsList [data-opt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.wrongAnswers[q.id] = btn.dataset.opt;
+        render();
+      });
+    });
+
+    document.getElementById('btnFav').addEventListener('click', () => toggleFav(q.id));
+    const remBtn = document.getElementById('btnRemoveWrong');
+    if (remBtn) {
+      remBtn.addEventListener('click', () => {
+        delete state.wrongAnswers[q.id];
+        removeWrong(q.id);
+      });
+    }
+
+    document.getElementById('btnPrev').addEventListener('click', () => {
+      if (state.wrongIndex > 0) {
+        state.wrongIndex--;
+        render();
+      }
+    });
+    document.getElementById('btnNext').addEventListener('click', () => {
+      if (state.wrongIndex < list.length - 1) {
+        state.wrongIndex++;
+        render();
+      }
+    });
+
+    root.querySelectorAll('#wrongSheet [data-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.wrongIndex = Number(btn.dataset.idx);
+        render();
+      });
+    });
+  }
+
+  function bindWrongSubTabs(root) {
+    root.querySelectorAll('[data-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.wrongSubTab = btn.dataset.sub;
+        state.wrongIndex = 0;
+        render();
+      });
+    });
+    const clr = document.getElementById('btnClearWrong');
+    if (clr) {
+      clr.addEventListener('click', () => {
+        if (confirm('确定清空错题本吗？')) {
+          store.wrongIds = [];
+          saveStore();
+          render();
+        }
+      });
+    }
+  }
+
+  // ================= TAB 4: SHORT ANSWERS =================
+  function renderShortTab(root) {
+    const filtered = DATA.shortAnswers.filter((sa) => {
+      const done = store.saMastered.includes(sa.id);
+      if (state.saFilter === 'todo') return !done;
+      if (state.saFilter === 'done') return done;
+      return true;
+    });
+
+    const cardsHtml = filtered
+      .map((sa) => {
+        const done = store.saMastered.includes(sa.id);
+        const rev = state.saRevealed[sa.id];
+        return `
+        <div class="sa-card">
+          <div class="sa-header">
+            <div class="sa-title">${sa.num}. ${escapeHtml(sa.question)}</div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-samaster="${sa.id}">
+                ${done ? '✓ 已掌握' : '标记掌握'}
+              </button>
+              <button class="btn btn-sm btn-primary" data-sareveal="${sa.id}">
+                ${rev ? '隐藏答案' : '显示参考答案'}
+              </button>
+            </div>
+          </div>
+          <textarea class="sa-draft" placeholder="先尝试自己默写答题要点，再点击“显示参考答案”对照..." data-sadraft="${sa.id}">${escapeHtml(store.saDrafts[sa.id] || '')}</textarea>
+          ${rev ? `<div class="sa-answer">${escapeHtml(sa.answer)}</div>` : ''}
+        </div>
+      `;
+      })
+      .join('');
+
+    root.innerHTML = `
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-header" style="margin-bottom:0;">
+          <div class="toolbar-group">
+            <button class="toggle-chip ${state.saFilter === 'all' ? 'active' : ''}" data-safilter="all">全部 (${DATA.shortAnswers.length})</button>
+            <button class="toggle-chip ${state.saFilter === 'todo' ? 'active' : ''}" data-safilter="todo">待复习 (${DATA.shortAnswers.length - store.saMastered.length})</button>
+            <button class="toggle-chip ${state.saFilter === 'done' ? 'active' : ''}" data-safilter="done">已掌握 (${store.saMastered.length})</button>
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="btnSaRevealAll">全部展开答案</button>
+            <button class="btn btn-sm" id="btnSaHideAll">全部收起答案</button>
+          </div>
+        </div>
+      </div>
+      <div class="sa-list">${cardsHtml || '<div class="card empty-state">该筛选下暂无简答题。</div>'}</div>
+    `;
+
+    root.querySelectorAll('[data-safilter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.saFilter = btn.dataset.safilter;
+        render();
+      });
+    });
+
+    document.getElementById('btnSaRevealAll').addEventListener('click', () => {
+      DATA.shortAnswers.forEach((sa) => (state.saRevealed[sa.id] = true));
+      render();
+    });
+    document.getElementById('btnSaHideAll').addEventListener('click', () => {
+      state.saRevealed = {};
+      render();
+    });
+
+    root.querySelectorAll('[data-sareveal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.sareveal;
+        state.saRevealed[id] = !state.saRevealed[id];
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-samaster]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.samaster;
+        const idx = store.saMastered.indexOf(id);
+        if (idx === -1) store.saMastered.push(id);
+        else store.saMastered.splice(idx, 1);
+        saveStore();
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-sadraft]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        store.saDrafts[ta.dataset.sadraft] = ta.value;
+        saveStore();
+      });
+    });
+  }
+
+  // ================= TAB 5: KEY POINTS =================
+  function renderKeyPointsTab(root) {
+    const kw = state.kpSearch.trim().toLowerCase();
+
+    const chapterOptions = [
+      `<option value="all">全部章节</option>`,
+      ...DATA.keyPoints.map(
+        (c) => `<option value="${escapeHtml(c.title)}" ${state.kpChapter === c.title ? 'selected' : ''}>${escapeHtml(c.title)}</option>`
+      )
+    ].join('');
+
+    const blocksHtml = DATA.keyPoints
+      .filter((c) => state.kpChapter === 'all' || c.title === state.kpChapter)
+      .map((chap) => {
+        const topics = chap.topics.filter((t) => {
+          if (state.kpPriorityOnly && !t.priority) return false;
+          if (!kw) return true;
+          const hay = (
+            t.title +
+            ' ' +
+            t.points.map((p) => p.label + ' ' + p.quotes.map((q) => q.text).join(' ')).join(' ')
+          ).toLowerCase();
+          return hay.includes(kw);
+        });
+        if (!topics.length) return '';
+
+        const topicsHtml = topics
+          .map((t) => {
+            const mastered = store.kpMastered.includes(t.id);
+            const pointsHtml = t.points
+              .map(
+                (p) => `
+              <div class="kp-point">
+                <div class="kp-point-label">${escapeHtml(p.label)}</div>
+                ${p.quotes
+                  .map((q, qi) => {
+                    const qKey = `${t.id}_${p.label}_${qi}`;
+                    const rev = state.kpRevealedQuotes[qKey];
+                    return `
+                    <div class="kp-quote ${rev ? 'revealed' : ''}" data-qkey="${escapeHtml(qKey)}">
+                      ${q.page ? `<span class="kp-page">${escapeHtml(q.page)}</span>` : ''}
+                      <span class="kp-quote-text">${escapeHtml(q.text)}</span>
+                    </div>
+                  `;
+                  })
+                  .join('')}
+              </div>
+            `
+              )
+              .join('');
+
+            return `
+            <div class="kp-topic-card">
+              <div class="kp-topic-header">
+                <div class="toolbar-group">
+                  <span class="kp-topic-title">${escapeHtml(t.title)}</span>
+                  ${t.priority ? '<span class="badge badge-priority">优先背诵</span>' : ''}
+                  ${mastered ? '<span class="badge badge-ok">已背熟</span>' : ''}
+                </div>
+                <button class="btn btn-sm ${mastered ? 'btn-accent' : ''}" data-kpmaster="${t.id}">
+                  ${mastered ? '✓ 已背熟' : '标记已背'}
+                </button>
+              </div>
+              ${pointsHtml}
+            </div>
+          `;
+          })
+          .join('');
+
+        return `
+          <div class="kp-chapter-block">
+            <div class="kp-chapter-title">${escapeHtml(chap.title)}</div>
+            ${topicsHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    root.innerHTML = `
+      <div class="card" style="margin-bottom:20px;">
+        <div class="kp-filters">
+          <select class="btn" id="kpChapSelect" style="max-width:260px;">${chapterOptions}</select>
+          <input type="text" class="search-input" id="kpSearchInput" placeholder="搜索教材原文关键词（如：扬弃、剩余价值、两个必然）..." value="${escapeHtml(state.kpSearch)}" />
+          <button class="toggle-chip ${state.kpPriorityOnly ? 'active' : ''}" id="btnKpPriority">只看【优先背诵】</button>
+          <button class="toggle-chip ${state.kpMask ? 'active' : ''}" id="btnKpMask">背诵遮罩（点击原文显示）</button>
+        </div>
+      </div>
+      <div class="${state.kpMask ? 'blur-mask' : ''}">
+        ${blocksHtml || '<div class="card empty-state">没有找到匹配的教材重点。</div>'}
+      </div>
+    `;
+
+    document.getElementById('kpChapSelect').addEventListener('change', (e) => {
+      state.kpChapter = e.target.value;
+      render();
+    });
+
+    const searchInput = document.getElementById('kpSearchInput');
+    searchInput.addEventListener('input', (e) => {
+      state.kpSearch = e.target.value;
+      render();
+      // Restore focus after re-render
+      const el = document.getElementById('kpSearchInput');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+
+    document.getElementById('btnKpPriority').addEventListener('click', () => {
+      state.kpPriorityOnly = !state.kpPriorityOnly;
+      render();
+    });
+
+    document.getElementById('btnKpMask').addEventListener('click', () => {
+      state.kpMask = !state.kpMask;
+      state.kpRevealedQuotes = {};
+      render();
+    });
+
+    root.querySelectorAll('[data-kpmaster]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kpmaster;
+        const idx = store.kpMastered.indexOf(id);
+        if (idx === -1) store.kpMastered.push(id);
+        else store.kpMastered.splice(idx, 1);
+        saveStore();
+        render();
+      });
+    });
+
+    if (state.kpMask) {
+      root.querySelectorAll('[data-qkey]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const k = el.dataset.qkey;
+          state.kpRevealedQuotes[k] = !state.kpRevealedQuotes[k];
+          el.classList.toggle('revealed', state.kpRevealedQuotes[k]);
+        });
+      });
+    }
+  }
+
+  // Keyboard shortcuts for MCQ modes
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (!['quiz', 'mock', 'wrong'].includes(state.tab)) return;
+    if (state.tab === 'mock' && !state.mockActive) return;
+
+    const key = e.key.toUpperCase();
+    const numMap = { '1': 'A', '2': 'B', '3': 'C', '4': 'D' };
+    const letter = LETTERS.includes(key) ? key : numMap[key];
+
+    if (letter) {
+      const optBtn = document.querySelector(`#optionsList [data-opt="${letter}"]`);
+      if (optBtn) optBtn.click();
+    } else if (e.key === 'ArrowLeft') {
+      const prev = document.getElementById('btnPrev');
+      if (prev && !prev.disabled) prev.click();
+    } else if (e.key === 'ArrowRight') {
+      const next = document.getElementById('btnNext');
+      if (next && !next.disabled) next.click();
+    }
+  });
+
+  function render() {
+    renderNav();
+    const root = document.getElementById('app');
+    if (state.tab === 'quiz') renderQuizTab(root);
+    else if (state.tab === 'mock') renderMockTab(root);
+    else if (state.tab === 'wrong') renderWrongTab(root);
+    else if (state.tab === 'short') renderShortTab(root);
+    else if (state.tab === 'keypoints') renderKeyPointsTab(root);
+  }
+
+  render();
+})();
