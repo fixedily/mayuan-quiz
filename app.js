@@ -20,6 +20,7 @@
           saMastered: parsed.saMastered || [],
           saDrafts: parsed.saDrafts || {},
           kpMastered: parsed.kpMastered || [],
+          kpDrafts: parsed.kpDrafts || {},
           lastChapterId: parsed.lastChapterId || 'all',
           lastIndexByChapter: parsed.lastIndexByChapter || {}
         };
@@ -34,6 +35,7 @@
       saMastered: [],
       saDrafts: {},
       kpMastered: [],
+      kpDrafts: {},
       lastChapterId: 'all',
       lastIndexByChapter: {}
     };
@@ -82,6 +84,8 @@
     kpPriorityOnly: false,
     kpSearch: '',
     kpMask: false,
+    kpReciteMode: false,
+    kpChecked: {},
     kpRevealedQuotes: {}
   };
 
@@ -899,6 +903,24 @@
   }
 
   // ================= TAB 5: KEY POINTS =================
+  function calcReciteMatch(draft, quotes) {
+    const cleanDraft = (draft || '').replace(/[\s，。、；：！？“”"'（）()《》·]/g, '');
+    const fullRef = quotes.map((q) => q.text).join('');
+    const cleanRef = fullRef.replace(/[\s，。、；：！？“”"'（）()《》·]/g, '');
+    if (!cleanDraft || !cleanRef) return null;
+    // Count 2-char Chinese/alnum shingles from reference present in draft
+    const grams = new Set();
+    for (let i = 0; i < cleanRef.length - 1; i++) {
+      grams.add(cleanRef.slice(i, i + 2));
+    }
+    if (!grams.size) return null;
+    let hit = 0;
+    grams.forEach((g) => {
+      if (cleanDraft.includes(g)) hit++;
+    });
+    return Math.round((hit / grams.size) * 100);
+  }
+
   function renderKeyPointsTab(root) {
     const kw = state.kpSearch.trim().toLowerCase();
 
@@ -927,27 +949,56 @@
         const topicsHtml = topics
           .map((t) => {
             const mastered = store.kpMastered.includes(t.id);
+            const checked = Boolean(state.kpChecked[t.id]);
+            const draftVal = store.kpDrafts[t.id] || '';
+            const allQuotes = t.points.flatMap((p) => p.quotes);
+            const matchPct = checked ? calcReciteMatch(draftVal, allQuotes) : null;
+
             const pointsHtml = t.points
-              .map(
-                (p) => `
+              .map((p) => {
+                const showQuotes = !state.kpReciteMode || checked;
+                return `
               <div class="kp-point">
                 <div class="kp-point-label">${escapeHtml(p.label)}</div>
-                ${p.quotes
-                  .map((q, qi) => {
-                    const qKey = `${t.id}_${p.label}_${qi}`;
-                    const rev = state.kpRevealedQuotes[qKey];
-                    return `
+                ${
+                  showQuotes
+                    ? p.quotes
+                        .map((q, qi) => {
+                          const qKey = `${t.id}_${p.label}_${qi}`;
+                          const rev = state.kpRevealedQuotes[qKey];
+                          return `
                     <div class="kp-quote ${rev ? 'revealed' : ''}" data-qkey="${escapeHtml(qKey)}">
                       ${q.page ? `<span class="kp-page">${escapeHtml(q.page)}</span>` : ''}
                       <span class="kp-quote-text">${escapeHtml(q.text)}</span>
                     </div>
                   `;
-                  })
-                  .join('')}
+                        })
+                        .join('')
+                    : ''
+                }
+              </div>
+            `;
+              })
+              .join('');
+
+            const reciteBoxHtml = state.kpReciteMode
+              ? `
+              <div class="kp-recite-box">
+                <textarea class="sa-draft" style="margin-bottom:8px;" placeholder="根据上方分点提示，在此默写教材原文或核心要点..." data-kpdraft="${t.id}">${escapeHtml(draftVal)}</textarea>
+                <div class="kp-recite-actions">
+                  <button class="btn btn-sm btn-primary" data-kpcheck="${t.id}">
+                    ${checked ? '收起原文' : '核对原文'}
+                  </button>
+                  <button class="btn btn-sm" data-kpclear="${t.id}">清空重写</button>
+                  ${
+                    matchPct !== null
+                      ? `<span class="badge ${matchPct >= 60 ? 'badge-ok' : 'badge-warn'}">关键词重合度 ${matchPct}%</span>`
+                      : ''
+                  }
+                </div>
               </div>
             `
-              )
-              .join('');
+              : '';
 
             return `
             <div class="kp-topic-card">
@@ -962,6 +1013,7 @@
                 </button>
               </div>
               ${pointsHtml}
+              ${reciteBoxHtml}
             </div>
           `;
           })
@@ -982,10 +1034,15 @@
           <select class="btn" id="kpChapSelect" style="max-width:260px;">${chapterOptions}</select>
           <input type="text" class="search-input" id="kpSearchInput" placeholder="搜索教材原文关键词（如：扬弃、剩余价值、两个必然）..." value="${escapeHtml(state.kpSearch)}" />
           <button class="toggle-chip ${state.kpPriorityOnly ? 'active' : ''}" id="btnKpPriority">只看【优先背诵】</button>
-          <button class="toggle-chip ${state.kpMask ? 'active' : ''}" id="btnKpMask">背诵遮罩（点击原文显示）</button>
+          <button class="toggle-chip ${state.kpReciteMode ? 'active' : ''}" id="btnKpRecite">默写自测模式</button>
+          ${
+            !state.kpReciteMode
+              ? `<button class="toggle-chip ${state.kpMask ? 'active' : ''}" id="btnKpMask">背诵遮罩（点击原文显示）</button>`
+              : ''
+          }
         </div>
       </div>
-      <div class="${state.kpMask ? 'blur-mask' : ''}">
+      <div class="${!state.kpReciteMode && state.kpMask ? 'blur-mask' : ''}">
         ${blocksHtml || '<div class="card empty-state">没有找到匹配的教材重点。</div>'}
       </div>
     `;
@@ -1012,11 +1069,19 @@
       render();
     });
 
-    document.getElementById('btnKpMask').addEventListener('click', () => {
-      state.kpMask = !state.kpMask;
-      state.kpRevealedQuotes = {};
+    document.getElementById('btnKpRecite').addEventListener('click', () => {
+      state.kpReciteMode = !state.kpReciteMode;
       render();
     });
+
+    const maskBtn = document.getElementById('btnKpMask');
+    if (maskBtn) {
+      maskBtn.addEventListener('click', () => {
+        state.kpMask = !state.kpMask;
+        state.kpRevealedQuotes = {};
+        render();
+      });
+    }
 
     root.querySelectorAll('[data-kpmaster]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1029,7 +1094,34 @@
       });
     });
 
-    if (state.kpMask) {
+    if (state.kpReciteMode) {
+      root.querySelectorAll('[data-kpdraft]').forEach((ta) => {
+        ta.addEventListener('input', () => {
+          store.kpDrafts[ta.dataset.kpdraft] = ta.value;
+          saveStore();
+        });
+      });
+
+      root.querySelectorAll('[data-kpcheck]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.kpcheck;
+          state.kpChecked[id] = !state.kpChecked[id];
+          render();
+        });
+      });
+
+      root.querySelectorAll('[data-kpclear]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.kpclear;
+          delete store.kpDrafts[id];
+          state.kpChecked[id] = false;
+          saveStore();
+          render();
+        });
+      });
+    }
+
+    if (!state.kpReciteMode && state.kpMask) {
       root.querySelectorAll('[data-qkey]').forEach((el) => {
         el.addEventListener('click', () => {
           const k = el.dataset.qkey;

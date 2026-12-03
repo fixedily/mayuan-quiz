@@ -828,3 +828,17 @@ button {
     justify-content: center;
   }
 }
+
+/* KeyPoints Recite Mode */
+.kp-recite-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.kp-recite-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
