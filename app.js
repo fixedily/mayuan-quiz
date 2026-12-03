@@ -19,7 +19,9 @@
           favIds: parsed.favIds || [],
           saMastered: parsed.saMastered || [],
           saDrafts: parsed.saDrafts || {},
-          kpMastered: parsed.kpMastered || []
+          kpMastered: parsed.kpMastered || [],
+          lastChapterId: parsed.lastChapterId || 'all',
+          lastIndexByChapter: parsed.lastIndexByChapter || {}
         };
       }
     } catch (e) {
@@ -31,7 +33,9 @@
       favIds: [],
       saMastered: [],
       saDrafts: {},
-      kpMastered: []
+      kpMastered: [],
+      lastChapterId: 'all',
+      lastIndexByChapter: {}
     };
   }
 
@@ -49,7 +53,7 @@
   const state = {
     tab: 'quiz', // quiz | mock | wrong | short | keypoints
     // Quiz state
-    quizChapterId: 'all',
+    quizChapterId: store.lastChapterId || 'all',
     quizMode: 'instant', // instant | exam
     quizShuffle: false,
     quizList: [],
@@ -98,7 +102,7 @@
       .replace(/"/g, '&quot;');
   }
 
-  function buildQuizList() {
+  function buildQuizList(resetAnswers) {
     let list =
       state.quizChapterId === 'all'
         ? allMcqs.slice()
@@ -107,9 +111,40 @@
       list = shuffleArray(list);
     }
     state.quizList = list;
-    state.quizIndex = 0;
-    state.quizAnswers = {};
     state.quizSubmitted = false;
+
+    if (!resetAnswers && state.quizMode === 'instant') {
+      const restored = {};
+      list.forEach((q) => {
+        if (store.history[q.id]?.selected) {
+          restored[q.id] = store.history[q.id].selected;
+        }
+      });
+      state.quizAnswers = restored;
+
+      const savedIdx = store.lastIndexByChapter[state.quizChapterId];
+      if (!state.quizShuffle && typeof savedIdx === 'number' && savedIdx >= 0 && savedIdx < list.length) {
+        state.quizIndex = savedIdx;
+      } else {
+        const firstTodo = list.findIndex((q) => !restored[q.id]);
+        state.quizIndex = firstTodo !== -1 ? firstTodo : 0;
+      }
+    } else {
+      state.quizAnswers = {};
+      state.quizIndex = 0;
+      if (resetAnswers) {
+        store.lastIndexByChapter[state.quizChapterId] = 0;
+        saveStore();
+      }
+    }
+  }
+
+  function setQuizIndex(idx) {
+    state.quizIndex = idx;
+    if (!state.quizShuffle && state.quizMode === 'instant') {
+      store.lastIndexByChapter[state.quizChapterId] = idx;
+      saveStore();
+    }
   }
 
   buildQuizList();
@@ -376,6 +411,8 @@
     root.querySelectorAll('[data-chap]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.quizChapterId = btn.dataset.chap;
+        store.lastChapterId = state.quizChapterId;
+        saveStore();
         buildQuizList();
         render();
       });
@@ -419,20 +456,20 @@
     document.getElementById('btnFav').addEventListener('click', () => toggleFav(q.id));
     document.getElementById('btnPrev').addEventListener('click', () => {
       if (state.quizIndex > 0) {
-        state.quizIndex--;
+        setQuizIndex(state.quizIndex - 1);
         render();
       }
     });
     document.getElementById('btnNext').addEventListener('click', () => {
       if (state.quizIndex < state.quizList.length - 1) {
-        state.quizIndex++;
+        setQuizIndex(state.quizIndex + 1);
         render();
       }
     });
 
     root.querySelectorAll('#sheetGrid [data-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.quizIndex = Number(btn.dataset.idx);
+        setQuizIndex(Number(btn.dataset.idx));
         render();
       });
     });
@@ -453,7 +490,7 @@
     const restartBtn = document.getElementById('btnRestartQuiz');
     if (restartBtn) {
       restartBtn.addEventListener('click', () => {
-        buildQuizList();
+        buildQuizList(true);
         render();
       });
     }
