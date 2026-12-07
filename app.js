@@ -106,6 +106,9 @@
     wrongAnswers: {},
     // Short answer state
     saFilter: 'all', // all | todo | done
+    saView: 'focus', // focus | list
+    saIndex: 0,
+    saShowDraft: false,
     saRevealed: {},
     // Keypoints state
     kpChapter: 'all',
@@ -858,6 +861,22 @@
   }
 
   // ================= TAB 4: SHORT ANSWERS =================
+  function formatSaAnswerHtml(text) {
+    const formatted = String(text || '')
+      .replace(/(?<!^)\s*(第[一二三四五]、|一方面，|另一方面，|首先，|其次，|再次，|最后，|积极方面：|消极后果|表现形式：|作用：)/g, '\n$1')
+      .trim();
+    return formatted
+      .split(/\n+/)
+      .map((line) => `<p class="sa-ans-p">${escapeHtml(line.trim())}</p>`)
+      .join('');
+  }
+
+  function autoResizeTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.max(96, ta.scrollHeight + 4) + 'px';
+  }
+
   function renderShortTab(root) {
     const filtered = DATA.shortAnswers.filter((sa) => {
       const done = store.saMastered.includes(sa.id);
@@ -866,31 +885,7 @@
       return true;
     });
 
-    const cardsHtml = filtered
-      .map((sa) => {
-        const done = store.saMastered.includes(sa.id);
-        const rev = state.saRevealed[sa.id];
-        return `
-        <div class="sa-card">
-          <div class="sa-header">
-            <div class="sa-title">${sa.num}. ${escapeHtml(sa.question)}</div>
-            <div class="toolbar-group">
-              <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-samaster="${sa.id}">
-                ${done ? '✓ 已掌握' : '标记掌握'}
-              </button>
-              <button class="btn btn-sm btn-primary" data-sareveal="${sa.id}">
-                ${rev ? '隐藏答案' : '显示参考答案'}
-              </button>
-            </div>
-          </div>
-          <textarea class="sa-draft" placeholder="先尝试自己默写答题要点，再点击“显示参考答案”对照..." data-sadraft="${sa.id}">${escapeHtml(store.saDrafts[sa.id] || '')}</textarea>
-          ${rev ? `<div class="sa-answer">${escapeHtml(sa.answer)}</div>` : ''}
-        </div>
-      `;
-      })
-      .join('');
-
-    root.innerHTML = `
+    const topBarHtml = `
       <div class="card" style="margin-bottom:18px;">
         <div class="card-header" style="margin-bottom:0;">
           <div class="toolbar-group">
@@ -899,30 +894,239 @@
             <button class="toggle-chip ${state.saFilter === 'done' ? 'active' : ''}" data-safilter="done">已掌握 (${store.saMastered.length})</button>
           </div>
           <div class="toolbar-group">
-            <button class="btn btn-sm" id="btnSaRevealAll">全部展开答案</button>
-            <button class="btn btn-sm" id="btnSaHideAll">全部收起答案</button>
+            <button class="toggle-chip ${state.saView === 'focus' ? 'active' : ''}" data-saview="focus">专注背诵</button>
+            <button class="toggle-chip ${state.saView === 'list' ? 'active' : ''}" data-saview="list">全部清单</button>
+            ${
+              state.saView === 'focus'
+                ? `<button class="toggle-chip ${state.saShowDraft ? 'active' : ''}" id="btnSaToggleDraft">✍ 默写区</button>`
+                : `<button class="btn btn-sm" id="btnSaRevealAll">全部展开</button>
+                   <button class="btn btn-sm" id="btnSaHideAll">全部收起</button>`
+            }
           </div>
         </div>
       </div>
-      <div class="sa-list">${cardsHtml || '<div class="card empty-state">该筛选下暂无简答题。</div>'}</div>
     `;
 
-    root.querySelectorAll('[data-safilter]').forEach((btn) => {
+    if (!filtered.length) {
+      root.innerHTML = topBarHtml + `<div class="card empty-state">该筛选下暂无简答题，去看看其他分类吧！</div>`;
+      bindSaTopEvents(root);
+      return;
+    }
+
+    if (state.saView === 'list') {
+      const listHtml = filtered
+        .map((sa) => {
+          const done = store.saMastered.includes(sa.id);
+          const rev = Boolean(state.saRevealed[sa.id]);
+          const hasDraft = Boolean((store.saDrafts[sa.id] || '').trim());
+          return `
+          <div class="sa-clean-card ${done ? 'is-done' : ''}">
+            <div class="sa-clean-head">
+              <div class="sa-clean-title">
+                <span class="sa-num-pill">${sa.num}</span>
+                <span>${escapeHtml(sa.question)}</span>
+              </div>
+              <div class="toolbar-group">
+                ${hasDraft ? '<span class="badge badge-chap">有笔记</span>' : ''}
+                <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-samaster="${sa.id}">
+                  ${done ? '✓ 已掌握' : '标记掌握'}
+                </button>
+                <button class="btn btn-sm ${rev ? '' : 'btn-primary'}" data-sareveal="${sa.id}">
+                  ${rev ? '收起答案' : '看答案'}
+                </button>
+              </div>
+            </div>
+            ${rev ? `<div class="sa-answer-rich">${formatSaAnswerHtml(sa.answer)}</div>` : ''}
+          </div>
+        `;
+        })
+        .join('');
+
+      root.innerHTML = topBarHtml + `<div class="sa-list">${listHtml}</div>`;
+      bindSaTopEvents(root);
+      bindSaItemEvents(root);
+      return;
+    }
+
+    // Focus mode (one card at a time + side index)
+    if (state.saIndex >= filtered.length) state.saIndex = 0;
+    const sa = filtered[state.saIndex];
+    const done = store.saMastered.includes(sa.id);
+    const rev = Boolean(state.saRevealed[sa.id]);
+    const draftVal = store.saDrafts[sa.id] || '';
+    const hasDraft = Boolean(draftVal.trim());
+    const matchPct = rev && hasDraft ? calcReciteMatch(draftVal, [{ text: sa.answer }]) : null;
+
+    const sheetHtml = filtered
+      .map((item, i) => {
+        const isDone = store.saMastered.includes(item.id);
+        let cls = 'sheet-btn';
+        if (i === state.saIndex) cls += ' current';
+        if (isDone) cls += ' correct';
+        return `<button class="${cls}" data-saidx="${i}" title="${escapeHtml(item.question)}">${item.num}</button>`;
+      })
+      .join('');
+
+    root.innerHTML = `
+      ${topBarHtml}
+      <div class="quiz-layout">
+        <div class="card sa-focus-card">
+          <div class="quiz-toolbar">
+            <div class="toolbar-group">
+              <span class="badge badge-chap">简答题 ${state.saIndex + 1} / ${filtered.length}</span>
+              ${done ? '<span class="badge badge-ok">✓ 已掌握</span>' : '<span class="badge badge-warn">待背诵</span>'}
+              ${matchPct !== null ? `<span class="badge ${matchPct >= 55 ? 'badge-ok' : 'badge-warn'}">默写重合度 ${matchPct}%</span>` : ''}
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-samaster="${sa.id}">
+                ${done ? '✓ 已掌握' : '标记已掌握'}
+              </button>
+            </div>
+          </div>
+
+          <div class="sa-focus-question">${sa.num}. ${escapeHtml(sa.question)}</div>
+
+          ${
+            state.saShowDraft
+              ? `<div class="sa-draft-wrap">
+                   <div class="sa-draft-label">
+                     <span>✍ 默写草稿（自动保存，输入框随内容自动增高）</span>
+                     ${hasDraft ? `<button class="btn btn-sm btn-ghost" id="btnSaClearDraft">清空本框</button>` : ''}
+                   </div>
+                   <textarea class="sa-draft-clean" id="saFocusDraft" placeholder="试着先写下核心分点，再点击下方“查看参考答案”对照..." data-sadraft="${sa.id}">${escapeHtml(draftVal)}</textarea>
+                 </div>`
+              : hasDraft
+                ? `<div class="sa-draft-hint">你为本题写过默写笔记，点击右上角 <strong>✍ 默写区</strong> 可查看或继续编辑。</div>`
+                : ''
+          }
+
+          <div class="sa-answer-area">
+            ${
+              rev
+                ? `<div class="sa-answer-rich">
+                     <div class="sa-answer-head">参考答案</div>
+                     ${formatSaAnswerHtml(sa.answer)}
+                   </div>`
+                : `<div class="sa-answer-placeholder" id="btnSaRevealBox">
+                     <span>先在脑海里过一遍要点，点击此处或下方按钮查看参考答案</span>
+                   </div>`
+            }
+          </div>
+
+          <div class="quiz-footer">
+            <div class="toolbar-group">
+              <button class="btn" id="btnSaPrev" ${state.saIndex === 0 ? 'disabled' : ''}>← 上一题</button>
+              <button class="btn btn-primary" data-sareveal="${sa.id}">${rev ? '收起答案' : '查看参考答案'}</button>
+              <button class="btn" id="btnSaNext" ${state.saIndex >= filtered.length - 1 ? 'disabled' : ''}>下一题 →</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div class="card-title" style="font-size:15px;">简答题目录 (${filtered.length} 题)</div>
+          </div>
+          <div class="sheet-grid" id="saSheetGrid">${sheetHtml}</div>
+          <div class="sheet-legend">
+            <span><i class="legend-dot" style="background:var(--success-soft);border:1px solid var(--success)"></i>已掌握</span>
+            <span><i class="legend-dot" style="background:var(--surface-alt);border:1px solid var(--border)"></i>待背诵</span>
+          </div>
+        </aside>
+      </div>
+    `;
+
+    bindSaTopEvents(root);
+    bindSaItemEvents(root);
+
+    const ta = document.getElementById('saFocusDraft');
+    if (ta) {
+      autoResizeTextarea(ta);
+      ta.addEventListener('input', () => autoResizeTextarea(ta));
+    }
+
+    const clrDraft = document.getElementById('btnSaClearDraft');
+    if (clrDraft) {
+      clrDraft.addEventListener('click', () => {
+        delete store.saDrafts[sa.id];
+        saveStore();
+        render();
+      });
+    }
+
+    const revBox = document.getElementById('btnSaRevealBox');
+    if (revBox) {
+      revBox.addEventListener('click', () => {
+        state.saRevealed[sa.id] = true;
+        render();
+      });
+    }
+
+    const prevBtn = document.getElementById('btnSaPrev');
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        if (state.saIndex > 0) {
+          state.saIndex--;
+          render();
+        }
+      });
+    }
+
+    const nextBtn = document.getElementById('btnSaNext');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        if (state.saIndex < filtered.length - 1) {
+          state.saIndex++;
+          render();
+        }
+      });
+    }
+
+    root.querySelectorAll('#saSheetGrid [data-saidx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.saFilter = btn.dataset.safilter;
+        state.saIndex = Number(btn.dataset.saidx);
         render();
       });
     });
+  }
 
-    document.getElementById('btnSaRevealAll').addEventListener('click', () => {
-      DATA.shortAnswers.forEach((sa) => (state.saRevealed[sa.id] = true));
-      render();
+  function bindSaTopEvents(root) {
+    root.querySelectorAll('[data-safilter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.saFilter = btn.dataset.safilter;
+        state.saIndex = 0;
+        render();
+      });
     });
-    document.getElementById('btnSaHideAll').addEventListener('click', () => {
-      state.saRevealed = {};
-      render();
+    root.querySelectorAll('[data-saview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.saView = btn.dataset.saview;
+        render();
+      });
     });
+    const toggleDraft = document.getElementById('btnSaToggleDraft');
+    if (toggleDraft) {
+      toggleDraft.addEventListener('click', () => {
+        state.saShowDraft = !state.saShowDraft;
+        render();
+      });
+    }
+    const revAll = document.getElementById('btnSaRevealAll');
+    if (revAll) {
+      revAll.addEventListener('click', () => {
+        DATA.shortAnswers.forEach((sa) => (state.saRevealed[sa.id] = true));
+        render();
+      });
+    }
+    const hideAll = document.getElementById('btnSaHideAll');
+    if (hideAll) {
+      hideAll.addEventListener('click', () => {
+        state.saRevealed = {};
+        render();
+      });
+    }
+  }
 
+  function bindSaItemEvents(root) {
     root.querySelectorAll('[data-sareveal]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.sareveal;
@@ -930,7 +1134,6 @@
         render();
       });
     });
-
     root.querySelectorAll('[data-samaster]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.samaster;
@@ -941,7 +1144,6 @@
         render();
       });
     });
-
     root.querySelectorAll('[data-sadraft]').forEach((ta) => {
       ta.addEventListener('input', () => {
         store.saDrafts[ta.dataset.sadraft] = ta.value;
