@@ -86,7 +86,10 @@
     kpMask: false,
     kpReciteMode: false,
     kpChecked: {},
-    kpRevealedQuotes: {}
+    kpRevealedQuotes: {},
+    // Sync modal state
+    syncOpen: false,
+    syncStatus: null // { ok: boolean, msg: string }
   };
 
   function shuffleArray(arr) {
@@ -203,22 +206,30 @@
       { id: 'keypoints', label: '教材重点', count: `${st.kpDone}/${st.kpTotal}` }
     ];
     const nav = document.getElementById('navTabs');
-    nav.innerHTML = tabs
-      .map(
-        (t) => `
+    nav.innerHTML =
+      tabs
+        .map(
+          (t) => `
       <button class="nav-tab ${state.tab === t.id ? 'active' : ''}" data-tab="${t.id}">
         ${t.label}
         ${t.count !== undefined ? `<span class="pill-count">${t.count}</span>` : ''}
       </button>
     `
-      )
-      .join('');
+        )
+        .join('') +
+      `<button class="nav-tab sync-tab" id="btnOpenSync">⇄ 同步进度</button>`;
 
-    nav.querySelectorAll('.nav-tab').forEach((btn) => {
+    nav.querySelectorAll('.nav-tab[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.tab = btn.dataset.tab;
         render();
       });
+    });
+
+    document.getElementById('btnOpenSync').addEventListener('click', () => {
+      state.syncOpen = true;
+      state.syncStatus = null;
+      renderSyncModal();
     });
   }
 
@@ -1132,8 +1143,209 @@
     }
   }
 
+  // ================= SYNC MODAL =================
+  function encodeSyncCode(dataObj) {
+    const json = JSON.stringify(dataObj);
+    const b64 = btoa(unescape(encodeURIComponent(json)));
+    return 'MY1:' + b64;
+  }
+
+  function decodeSyncCode(raw) {
+    const text = (raw || '').trim();
+    if (!text) throw new Error('请输入同步口令或选择备份文件');
+    let jsonText = text;
+    if (text.startsWith('MY1:')) {
+      const b64 = text.slice(4).trim();
+      jsonText = decodeURIComponent(escape(atob(b64)));
+    }
+    const obj = JSON.parse(jsonText);
+    if (!obj || typeof obj !== 'object' || (!obj.history && !obj.wrongIds && !obj.favIds && !obj.saMastered && !obj.kpMastered)) {
+      throw new Error('口令格式无效，请确认复制完整');
+    }
+    return {
+      history: obj.history || {},
+      wrongIds: Array.isArray(obj.wrongIds) ? obj.wrongIds : [],
+      favIds: Array.isArray(obj.favIds) ? obj.favIds : [],
+      saMastered: Array.isArray(obj.saMastered) ? obj.saMastered : [],
+      saDrafts: obj.saDrafts || {},
+      kpMastered: Array.isArray(obj.kpMastered) ? obj.kpMastered : [],
+      kpDrafts: obj.kpDrafts || {},
+      lastChapterId: obj.lastChapterId || 'all',
+      lastIndexByChapter: obj.lastIndexByChapter || {}
+    };
+  }
+
+  function mergeArrayUnique(a, b) {
+    return Array.from(new Set([...(a || []), ...(b || [])]));
+  }
+
+  function applyImportedStore(incoming, mode) {
+    if (mode === 'replace') {
+      store = incoming;
+    } else {
+      store.history = { ...store.history, ...incoming.history };
+      store.wrongIds = mergeArrayUnique(store.wrongIds, incoming.wrongIds);
+      store.favIds = mergeArrayUnique(store.favIds, incoming.favIds);
+      store.saMastered = mergeArrayUnique(store.saMastered, incoming.saMastered);
+      store.kpMastered = mergeArrayUnique(store.kpMastered, incoming.kpMastered);
+      store.saDrafts = { ...store.saDrafts, ...incoming.saDrafts };
+      store.kpDrafts = { ...store.kpDrafts, ...incoming.kpDrafts };
+      if (!store.lastChapterId || store.lastChapterId === 'all') {
+        store.lastChapterId = incoming.lastChapterId || 'all';
+      }
+      store.lastIndexByChapter = { ...store.lastIndexByChapter, ...incoming.lastIndexByChapter };
+    }
+    saveStore();
+    state.quizChapterId = store.lastChapterId || 'all';
+    buildQuizList();
+    render();
+  }
+
+  function copySyncText(text, onDone) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => onDone(true),
+        () => fallbackCopy(text, onDone)
+      );
+    } else {
+      fallbackCopy(text, onDone);
+    }
+  }
+
+  function fallbackCopy(text, onDone) {
+    const el = document.getElementById('syncExportBox');
+    if (el) {
+      el.focus();
+      el.select();
+      try {
+        const ok = document.execCommand('copy');
+        onDone(ok);
+        return;
+      } catch (e) {
+        // ignore
+      }
+    }
+    onDone(false);
+  }
+
+  function renderSyncModal() {
+    const root = document.getElementById('modalRoot');
+    if (!root) return;
+    if (!state.syncOpen) {
+      root.innerHTML = '';
+      return;
+    }
+
+    const code = encodeSyncCode(store);
+    const st = getStats();
+    const statusHtml = state.syncStatus
+      ? `<div class="sync-status ${state.syncStatus.ok ? 'ok' : 'err'}">${escapeHtml(state.syncStatus.msg)}</div>`
+      : '';
+
+    root.innerHTML = `
+      <div class="modal-backdrop" id="syncBackdrop">
+        <div class="modal-dialog" role="dialog" aria-modal="true">
+          <div class="modal-header">
+            <div class="modal-title">⇄ 手机 / 电脑进度同步</div>
+            <button class="btn btn-sm" id="btnCloseSync">关闭</button>
+          </div>
+
+          <div class="sync-section">
+            <div class="sync-section-title">1. 导出当前设备进度</div>
+            <div class="sync-desc">当前已做单选 ${st.doneCount}/${st.totalMcq} 题 · 错题 ${st.wrongCount} · 收藏 ${st.favCount} · 简答 ${st.saDone}/${st.saTotal} · 重点 ${st.kpDone}/${st.kpTotal}</div>
+            <textarea class="sync-textarea" id="syncExportBox" readonly>${escapeHtml(code)}</textarea>
+            <div class="toolbar-group">
+              <button class="btn btn-sm btn-primary" id="btnCopySync">📋 复制同步口令</button>
+              <button class="btn btn-sm" id="btnDownloadSync">⬇ 下载备份文件</button>
+            </div>
+          </div>
+
+          <div class="sync-section" style="margin-bottom:0;">
+            <div class="sync-section-title">2. 导入另一台设备的进度</div>
+            <div class="sync-desc">把另一台设备复制的“同步口令”粘贴到下方，或直接选择备份文件。</div>
+            <textarea class="sync-textarea" id="syncImportBox" placeholder="在此粘贴 MY1:... 同步口令或 JSON 内容..."></textarea>
+            <div class="toolbar-group">
+              <button class="btn btn-sm btn-primary" id="btnMergeImport">智能合并导入（推荐）</button>
+              <button class="btn btn-sm" id="btnReplaceImport">覆盖当前进度</button>
+              <label class="btn btn-sm" style="cursor:pointer;">
+                📁 从文件导入
+                <input type="file" id="syncFileInput" accept=".json,.txt" style="display:none;" />
+              </label>
+            </div>
+            ${statusHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btnCloseSync').addEventListener('click', () => {
+      state.syncOpen = false;
+      renderSyncModal();
+    });
+    document.getElementById('syncBackdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'syncBackdrop') {
+        state.syncOpen = false;
+        renderSyncModal();
+      }
+    });
+
+    document.getElementById('btnCopySync').addEventListener('click', () => {
+      copySyncText(code, (ok) => {
+        state.syncStatus = ok
+          ? { ok: true, msg: '同步口令已复制到剪贴板，发到另一台设备导入即可！' }
+          : { ok: false, msg: '自动复制失败，请手动全选上方文本框复制。' };
+        renderSyncModal();
+      });
+    });
+
+    document.getElementById('btnDownloadSync').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(store, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mayuan-progress-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    function handleImport(mode) {
+      const raw = document.getElementById('syncImportBox').value;
+      try {
+        const incoming = decodeSyncCode(raw);
+        if (mode === 'replace' && !confirm('覆盖导入会替换本机当前全部刷题与背诵记录，确定继续吗？')) {
+          return;
+        }
+        applyImportedStore(incoming, mode);
+        const newSt = getStats();
+        state.syncStatus = {
+          ok: true,
+          msg: `${mode === 'merge' ? '智能合并' : '覆盖'}成功！当前单选 ${newSt.doneCount}/${newSt.totalMcq} 题，错题 ${newSt.wrongCount} 题。`
+        };
+        renderSyncModal();
+      } catch (err) {
+        state.syncStatus = { ok: false, msg: err.message || '导入失败，请检查口令是否完整。' };
+        renderSyncModal();
+      }
+    }
+
+    document.getElementById('btnMergeImport').addEventListener('click', () => handleImport('merge'));
+    document.getElementById('btnReplaceImport').addEventListener('click', () => handleImport('replace'));
+
+    document.getElementById('syncFileInput').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const box = document.getElementById('syncImportBox');
+        if (box) box.value = String(reader.result || '');
+      };
+      reader.readAsText(file, 'utf-8');
+    });
+  }
+
   // Keyboard shortcuts for MCQ modes
   document.addEventListener('keydown', (e) => {
+    if (state.syncOpen) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (!['quiz', 'mock', 'wrong'].includes(state.tab)) return;
