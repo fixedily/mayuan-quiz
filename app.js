@@ -3,6 +3,8 @@
 
   const DATA = window.MAYUAN_DATA;
   const STORAGE_KEY = 'mayuan_quiz_state_v1';
+  const CLOUD_CFG_KEY = 'mayuan_cloud_cfg_v1';
+  const CLOUD_SYNC_URL = 'https://mayuan-sync.fixedily.workers.dev/sync';
   const LETTERS = ['A', 'B', 'C', 'D'];
 
   const allMcqs = DATA.chapters.flatMap((c) => c.questions);
@@ -43,11 +45,37 @@
 
   let store = loadStore();
 
-  function saveStore() {
+  function loadCloudCfg() {
+    try {
+      const raw = localStorage.getItem(CLOUD_CFG_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        return { room: p.room || '', updatedAt: p.updatedAt || 0 };
+      }
+    } catch (e) {
+      // ignore
+    }
+    return { room: '', updatedAt: 0 };
+  }
+
+  let cloudCfg = loadCloudCfg();
+
+  function saveCloudCfg() {
+    try {
+      localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify(cloudCfg));
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function saveStore(skipCloudPush) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     } catch (e) {
       // ignore storage errors
+    }
+    if (!skipCloudPush && cloudCfg.room) {
+      scheduleCloudPush();
     }
   }
 
@@ -89,7 +117,8 @@
     kpRevealedQuotes: {},
     // Sync modal state
     syncOpen: false,
-    syncStatus: null // { ok: boolean, msg: string }
+    syncStatus: null, // { ok: boolean, msg: string }
+    cloudState: 'idle' // idle | syncing | ok | error
   };
 
   function shuffleArray(arr) {
@@ -205,6 +234,14 @@
       { id: 'short', label: '简答题', count: `${st.saDone}/${st.saTotal}` },
       { id: 'keypoints', label: '教材重点', count: `${st.kpDone}/${st.kpTotal}` }
     ];
+    const syncLabel = cloudCfg.room
+      ? state.cloudState === 'syncing'
+        ? '☁ 同步中…'
+        : state.cloudState === 'error'
+          ? '☁ 同步异常'
+          : '☁ 云同步已开'
+      : '⇄ 同步进度';
+
     const nav = document.getElementById('navTabs');
     nav.innerHTML =
       tabs
@@ -217,7 +254,7 @@
     `
         )
         .join('') +
-      `<button class="nav-tab sync-tab" id="btnOpenSync">⇄ 同步进度</button>`;
+      `<button class="nav-tab sync-tab" id="btnOpenSync">${syncLabel}</button>`;
 
     nav.querySelectorAll('.nav-tab[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1179,7 +1216,7 @@
     return Array.from(new Set([...(a || []), ...(b || [])]));
   }
 
-  function applyImportedStore(incoming, mode) {
+  function applyImportedStore(incoming, mode, skipCloudPush) {
     if (mode === 'replace') {
       store = incoming;
     } else {
@@ -1195,10 +1232,85 @@
       }
       store.lastIndexByChapter = { ...store.lastIndexByChapter, ...incoming.lastIndexByChapter };
     }
-    saveStore();
+    saveStore(skipCloudPush);
     state.quizChapterId = store.lastChapterId || 'all';
     buildQuizList();
     render();
+  }
+
+  let cloudPushTimer = null;
+  let cloudSyncBusy = false;
+
+  function setCloudState(st) {
+    state.cloudState = st;
+    renderNav();
+  }
+
+  function scheduleCloudPush() {
+    if (!cloudCfg.room) return;
+    if (cloudPushTimer) clearTimeout(cloudPushTimer);
+    cloudPushTimer = setTimeout(() => {
+      pushCloud(true);
+    }, 1000);
+  }
+
+  async function pushCloud(silent) {
+    if (!cloudCfg.room) return false;
+    setCloudState('syncing');
+    try {
+      const resp = await fetch(`${CLOUD_SYNC_URL}?room=${encodeURIComponent(cloudCfg.room)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: store })
+      });
+      const res = await resp.json();
+      if (!resp.ok || !res.ok) throw new Error(res.error || '上传失败');
+      cloudCfg.updatedAt = res.updatedAt || Date.now();
+      saveCloudCfg();
+      setCloudState('ok');
+      return true;
+    } catch (err) {
+      setCloudState('error');
+      if (!silent) throw err;
+      return false;
+    }
+  }
+
+  async function pullCloud(mode, silent) {
+    if (!cloudCfg.room || cloudSyncBusy) return false;
+    cloudSyncBusy = true;
+    setCloudState('syncing');
+    try {
+      const resp = await fetch(`${CLOUD_SYNC_URL}?room=${encodeURIComponent(cloudCfg.room)}`);
+      const res = await resp.json();
+      if (!resp.ok || !res.ok) throw new Error(res.error || '拉取失败');
+      if (res.data && typeof res.data === 'object') {
+        if (!silent || (res.updatedAt && res.updatedAt > cloudCfg.updatedAt)) {
+          const normalized = {
+            history: res.data.history || {},
+            wrongIds: Array.isArray(res.data.wrongIds) ? res.data.wrongIds : [],
+            favIds: Array.isArray(res.data.favIds) ? res.data.favIds : [],
+            saMastered: Array.isArray(res.data.saMastered) ? res.data.saMastered : [],
+            saDrafts: res.data.saDrafts || {},
+            kpMastered: Array.isArray(res.data.kpMastered) ? res.data.kpMastered : [],
+            kpDrafts: res.data.kpDrafts || {},
+            lastChapterId: res.data.lastChapterId || 'all',
+            lastIndexByChapter: res.data.lastIndexByChapter || {}
+          };
+          applyImportedStore(normalized, mode || 'merge', true);
+          cloudCfg.updatedAt = res.updatedAt || Date.now();
+          saveCloudCfg();
+        }
+      }
+      setCloudState('ok');
+      return Boolean(res.data);
+    } catch (err) {
+      setCloudState('error');
+      if (!silent) throw err;
+      return false;
+    } finally {
+      cloudSyncBusy = false;
+    }
   }
 
   function copySyncText(text, onDone) {
@@ -1241,6 +1353,9 @@
     const statusHtml = state.syncStatus
       ? `<div class="sync-status ${state.syncStatus.ok ? 'ok' : 'err'}">${escapeHtml(state.syncStatus.msg)}</div>`
       : '';
+    const lastSyncTime = cloudCfg.updatedAt
+      ? new Date(cloudCfg.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })
+      : '尚未同步';
 
     root.innerHTML = `
       <div class="modal-backdrop" id="syncBackdrop">
@@ -1250,8 +1365,30 @@
             <button class="btn btn-sm" id="btnCloseSync">关闭</button>
           </div>
 
+          <div class="sync-section" style="border-color:rgba(43,76,126,0.3);background:var(--accent-soft);">
+            <div class="sync-section-title">☁ 云端自动实时同步（推荐）</div>
+            <div class="sync-desc">
+              在电脑和手机上输入<strong>同一个自定义同步口令</strong>（如 <code>fixedily2026</code>），即可自动上传与拉取进度。
+              ${cloudCfg.room ? `<br/>当前已绑定：<strong>${escapeHtml(cloudCfg.room)}</strong> · 最近同步：${escapeHtml(lastSyncTime)}` : ''}
+            </div>
+            <div class="toolbar-group" style="margin-bottom:8px;">
+              <input type="text" class="search-input" id="cloudRoomInput" placeholder="输入自定义同步口令（3~100字符）..." value="${escapeHtml(cloudCfg.room)}" style="min-width:180px;" />
+              <button class="btn btn-sm btn-primary" id="btnBindCloud">${cloudCfg.room ? '立即双向同步' : '绑定并开启同步'}</button>
+            </div>
+            ${
+              cloudCfg.room
+                ? `<div class="toolbar-group">
+                    <button class="btn btn-sm" id="btnCloudPull">↓ 仅拉取合并</button>
+                    <button class="btn btn-sm" id="btnCloudPush">↑ 强制上传本机</button>
+                    <button class="btn btn-sm" id="btnCloudDisconnect">断开云同步</button>
+                  </div>`
+                : ''
+            }
+            ${statusHtml}
+          </div>
+
           <div class="sync-section">
-            <div class="sync-section-title">1. 导出当前设备进度</div>
+            <div class="sync-section-title">离线口令导出（备用）</div>
             <div class="sync-desc">当前已做单选 ${st.doneCount}/${st.totalMcq} 题 · 错题 ${st.wrongCount} · 收藏 ${st.favCount} · 简答 ${st.saDone}/${st.saTotal} · 重点 ${st.kpDone}/${st.kpTotal}</div>
             <textarea class="sync-textarea" id="syncExportBox" readonly>${escapeHtml(code)}</textarea>
             <div class="toolbar-group">
@@ -1261,22 +1398,87 @@
           </div>
 
           <div class="sync-section" style="margin-bottom:0;">
-            <div class="sync-section-title">2. 导入另一台设备的进度</div>
+            <div class="sync-section-title">离线口令导入（备用）</div>
             <div class="sync-desc">把另一台设备复制的“同步口令”粘贴到下方，或直接选择备份文件。</div>
             <textarea class="sync-textarea" id="syncImportBox" placeholder="在此粘贴 MY1:... 同步口令或 JSON 内容..."></textarea>
             <div class="toolbar-group">
-              <button class="btn btn-sm btn-primary" id="btnMergeImport">智能合并导入（推荐）</button>
+              <button class="btn btn-sm btn-primary" id="btnMergeImport">智能合并导入</button>
               <button class="btn btn-sm" id="btnReplaceImport">覆盖当前进度</button>
               <label class="btn btn-sm" style="cursor:pointer;">
                 📁 从文件导入
                 <input type="file" id="syncFileInput" accept=".json,.txt" style="display:none;" />
               </label>
             </div>
-            ${statusHtml}
           </div>
         </div>
       </div>
     `;
+
+    document.getElementById('btnBindCloud').addEventListener('click', async () => {
+      const room = (document.getElementById('cloudRoomInput').value || '').trim();
+      if (room.length < 3 || room.length > 100) {
+        state.syncStatus = { ok: false, msg: '同步口令长度需在 3~100 个字符之间。' };
+        renderSyncModal();
+        return;
+      }
+      cloudCfg.room = room;
+      cloudCfg.updatedAt = 0;
+      saveCloudCfg();
+      state.syncStatus = { ok: true, msg: '正在连接云端并双向合并进度…' };
+      renderSyncModal();
+      try {
+        await pullCloud('merge', false);
+        await pushCloud(false);
+        const newSt = getStats();
+        state.syncStatus = {
+          ok: true,
+          msg: `云同步已开启（口令：${room}）！当前单选 ${newSt.doneCount}/${newSt.totalMcq} 题，错题 ${newSt.wrongCount} 题。`
+        };
+      } catch (err) {
+        state.syncStatus = { ok: false, msg: '云端连接失败：' + (err.message || '请检查网络') };
+      }
+      renderSyncModal();
+    });
+
+    const btnPull = document.getElementById('btnCloudPull');
+    if (btnPull) {
+      btnPull.addEventListener('click', async () => {
+        try {
+          const hasData = await pullCloud('merge', false);
+          state.syncStatus = {
+            ok: true,
+            msg: hasData ? '已从云端拉取并合并最新进度！' : '云端暂无数据，可先点击“强制上传本机”。'
+          };
+        } catch (err) {
+          state.syncStatus = { ok: false, msg: '拉取失败：' + (err.message || '请检查网络') };
+        }
+        renderSyncModal();
+      });
+    }
+
+    const btnPush = document.getElementById('btnCloudPush');
+    if (btnPush) {
+      btnPush.addEventListener('click', async () => {
+        try {
+          await pushCloud(false);
+          state.syncStatus = { ok: true, msg: '已将本机当前进度上传并覆盖云端！' };
+        } catch (err) {
+          state.syncStatus = { ok: false, msg: '上传失败：' + (err.message || '请检查网络') };
+        }
+        renderSyncModal();
+      });
+    }
+
+    const btnDisc = document.getElementById('btnCloudDisconnect');
+    if (btnDisc) {
+      btnDisc.addEventListener('click', () => {
+        cloudCfg = { room: '', updatedAt: 0 };
+        saveCloudCfg();
+        setCloudState('idle');
+        state.syncStatus = { ok: true, msg: '已断开云同步（本地刷题记录仍保留）。' };
+        renderSyncModal();
+      });
+    }
 
     document.getElementById('btnCloseSync').addEventListener('click', () => {
       state.syncOpen = false;
@@ -1378,4 +1580,19 @@
   }
 
   render();
+
+  // Auto cloud sync on startup, tab focus, and every 25s
+  if (cloudCfg.room) {
+    pullCloud('merge', true);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && cloudCfg.room) {
+      pullCloud('merge', true);
+    }
+  });
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && cloudCfg.room) {
+      pullCloud('merge', true);
+    }
+  }, 25000);
 })();
