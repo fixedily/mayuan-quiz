@@ -1087,3 +1087,50 @@ button {
   font-size: 13px;
   font-weight: 700;
 }
+
+/* Redesigned KeyPoints Focus & Recite Styling */
+.kp-prompts-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 15px;
+  margin-bottom: 14px;
+}
+
+.kp-prompts-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.kp-point-block {
+  margin-bottom: 10px;
+}
+
+.kp-point-block:last-child {
+  margin-bottom: 0;
+}
+
+.kp-quote-rich {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 15px;
+  line-height: 1.82;
+  color: var(--text);
+  padding: 4px 0;
+}
+
+.blur-mask .kp-quote-rich .kp-quote-text {
+  filter: blur(5px);
+  user-select: none;
+  transition: filter 0.15s ease;
+  cursor: pointer;
+}
+
+.blur-mask .kp-quote-rich:hover .kp-quote-text,
+.blur-mask .kp-quote-rich.revealed .kp-quote-text {
+  filter: none;
+  user-select: text;
+}

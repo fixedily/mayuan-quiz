@@ -114,6 +114,8 @@
     kpChapter: 'all',
     kpPriorityOnly: false,
     kpSearch: '',
+    kpView: 'focus', // focus | list
+    kpIndex: 0,
     kpMask: false,
     kpReciteMode: false,
     kpChecked: {},
@@ -1171,6 +1173,33 @@
     return Math.round((hit / grams.size) * 100);
   }
 
+  function renderKpPointsRich(t, showQuotes) {
+    return t.points
+      .map((p) => {
+        const quotesHtml = showQuotes
+          ? p.quotes
+              .map((q, qi) => {
+                const qKey = `${t.id}_${p.label}_${qi}`;
+                const rev = state.kpRevealedQuotes[qKey];
+                return `
+                  <div class="kp-quote-rich ${rev ? 'revealed' : ''}" data-qkey="${escapeHtml(qKey)}">
+                    ${q.page ? `<span class="kp-page">${escapeHtml(q.page)}</span>` : ''}
+                    <span class="kp-quote-text">${escapeHtml(q.text)}</span>
+                  </div>
+                `;
+              })
+              .join('')
+          : '';
+        return `
+          <div class="kp-point-block">
+            <div class="kp-point-label">${escapeHtml(p.label)}</div>
+            ${quotesHtml}
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   function renderKeyPointsTab(root) {
     const kw = state.kpSearch.trim().toLowerCase();
 
@@ -1181,74 +1210,206 @@
       )
     ].join('');
 
-    const blocksHtml = DATA.keyPoints
+    const filteredTopics = [];
+    DATA.keyPoints
       .filter((c) => state.kpChapter === 'all' || c.title === state.kpChapter)
-      .map((chap) => {
-        const topics = chap.topics.filter((t) => {
-          if (state.kpPriorityOnly && !t.priority) return false;
-          if (!kw) return true;
-          const hay = (
-            t.title +
-            ' ' +
-            t.points.map((p) => p.label + ' ' + p.quotes.map((q) => q.text).join(' ')).join(' ')
-          ).toLowerCase();
-          return hay.includes(kw);
+      .forEach((chap) => {
+        chap.topics.forEach((t) => {
+          if (state.kpPriorityOnly && !t.priority) return;
+          if (kw) {
+            const hay = (
+              t.title +
+              ' ' +
+              t.points.map((p) => p.label + ' ' + p.quotes.map((q) => q.text).join(' ')).join(' ')
+            ).toLowerCase();
+            if (!hay.includes(kw)) return;
+          }
+          filteredTopics.push({ chapTitle: chap.title, topic: t });
         });
-        if (!topics.length) return '';
+      });
 
+    const filterBarHtml = `
+      <div class="card" style="margin-bottom:20px;">
+        <div class="kp-filters" style="margin-bottom:10px;">
+          <select class="btn" id="kpChapSelect" style="max-width:260px;">${chapterOptions}</select>
+          <input type="text" class="search-input" id="kpSearchInput" placeholder="搜索教材原文关键词（如：物质、矛盾、实践、剩余价值）..." value="${escapeHtml(state.kpSearch)}" />
+        </div>
+        <div class="toolbar-group" style="justify-content:space-between;">
+          <div class="toolbar-group">
+            <button class="toggle-chip ${state.kpView === 'focus' ? 'active' : ''}" data-kpview="focus">专注背诵</button>
+            <button class="toggle-chip ${state.kpView === 'list' ? 'active' : ''}" data-kpview="list">全部清单</button>
+            <button class="toggle-chip ${state.kpPriorityOnly ? 'active' : ''}" id="btnKpPriority">只看【优先背诵】</button>
+            <button class="toggle-chip ${state.kpReciteMode ? 'active' : ''}" id="btnKpRecite">✍ 默写自测</button>
+            ${
+              !state.kpReciteMode
+                ? `<button class="toggle-chip ${state.kpMask ? 'active' : ''}" id="btnKpMask">背诵遮罩</button>`
+                : ''
+            }
+          </div>
+          <span style="font-size:12.5px;color:var(--text-muted);">共匹配 ${filteredTopics.length} 题</span>
+        </div>
+      </div>
+    `;
+
+    if (!filteredTopics.length) {
+      root.innerHTML = filterBarHtml + '<div class="card empty-state">没有找到匹配的教材重点。</div>';
+      bindKpFilterEvents(root);
+      return;
+    }
+
+    if (state.kpView === 'focus' && !kw) {
+      if (state.kpIndex >= filteredTopics.length) state.kpIndex = 0;
+      const { chapTitle, topic: t } = filteredTopics[state.kpIndex];
+      const mastered = store.kpMastered.includes(t.id);
+      const checked = Boolean(state.kpChecked[t.id]);
+      const draftVal = store.kpDrafts[t.id] || '';
+      const hasDraft = Boolean(draftVal.trim());
+      const allQuotes = t.points.flatMap((p) => p.quotes);
+      const matchPct = state.kpReciteMode && checked && hasDraft ? calcReciteMatch(draftVal, allQuotes) : null;
+      const showQuotes = !state.kpReciteMode || checked;
+
+      const sheetHtml = filteredTopics
+        .map((item, i) => {
+          const isDone = store.kpMastered.includes(item.topic.id);
+          let cls = 'sheet-btn';
+          if (i === state.kpIndex) cls += ' current';
+          if (isDone) cls += ' correct';
+          return `<button class="${cls}" data-kpidx="${i}" title="${escapeHtml(item.topic.title)}">${i + 1}</button>`;
+        })
+        .join('');
+
+      root.innerHTML = `
+        ${filterBarHtml}
+        <div class="quiz-layout">
+          <div class="card sa-focus-card ${!state.kpReciteMode && state.kpMask ? 'blur-mask' : ''}">
+            <div class="quiz-toolbar">
+              <div class="toolbar-group">
+                <span class="badge badge-chap">${escapeHtml(chapTitle)}</span>
+                <span style="font-size:13px;color:var(--text-muted);font-weight:600;">第 ${state.kpIndex + 1} / ${filteredTopics.length} 题</span>
+                ${t.priority ? '<span class="badge badge-priority">优先背诵</span>' : ''}
+                ${mastered ? '<span class="badge badge-ok">✓ 已背熟</span>' : ''}
+                ${matchPct !== null ? `<span class="badge ${matchPct >= 55 ? 'badge-ok' : 'badge-warn'}">重合度 ${matchPct}%</span>` : ''}
+              </div>
+              <button class="btn btn-sm ${mastered ? 'btn-accent' : ''}" data-kpmaster="${t.id}">
+                ${mastered ? '✓ 已背熟' : '标记已背'}
+              </button>
+            </div>
+
+            <div class="sa-focus-question">${escapeHtml(t.title)}</div>
+
+            ${
+              state.kpReciteMode
+                ? `
+                  <div class="kp-prompts-box">
+                    <div class="kp-prompts-title">答题分点提示</div>
+                    ${renderKpPointsRich(t, false)}
+                  </div>
+                  <div class="sa-draft-wrap">
+                    <div class="sa-draft-label">
+                      <span>✍ 默写区（自动保存，输入框随内容自动增高）</span>
+                      ${hasDraft ? `<button class="btn btn-sm btn-ghost" data-kpclear="${t.id}">清空重写</button>` : ''}
+                    </div>
+                    <textarea class="sa-draft-clean kp-auto-ta" id="kpFocusDraft" placeholder="结合上方分点提示，试着默写教材核心观点..." data-kpdraft="${t.id}">${escapeHtml(draftVal)}</textarea>
+                  </div>
+                  ${
+                    showQuotes
+                      ? `<div class="sa-answer-rich">
+                           <div class="sa-answer-head">教材重点对照</div>
+                           ${renderKpPointsRich(t, true)}
+                         </div>`
+                      : `<div class="sa-answer-placeholder" data-kpcheck="${t.id}">
+                           <span>默写完成后，点击此处或下方“核对原文”对照教材要点</span>
+                         </div>`
+                  }
+                `
+                : `
+                  <div class="sa-answer-rich" style="margin-top:0;">
+                    <div class="sa-answer-head">教材要点${state.kpMask ? '（点击模糊内容可单独显示）' : ''}</div>
+                    ${renderKpPointsRich(t, true)}
+                  </div>
+                `
+            }
+
+            <div class="quiz-footer">
+              <div class="toolbar-group">
+                <button class="btn" id="btnKpPrev" ${state.kpIndex === 0 ? 'disabled' : ''}>← 上一题</button>
+                ${
+                  state.kpReciteMode
+                    ? `<button class="btn btn-primary" data-kpcheck="${t.id}">${checked ? '收起原文' : '核对原文'}</button>`
+                    : ''
+                }
+                <button class="btn ${state.kpReciteMode ? '' : 'btn-primary'}" id="btnKpNext" ${state.kpIndex >= filteredTopics.length - 1 ? 'disabled' : ''}>下一题 →</button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="card">
+            <div class="card-header" style="margin-bottom:12px;">
+              <div class="card-title" style="font-size:15px;">重点目录 (${filteredTopics.length} 题)</div>
+            </div>
+            <div class="sheet-grid" id="kpSheetGrid">${sheetHtml}</div>
+            <div class="sheet-legend">
+              <span><i class="legend-dot" style="background:var(--success-soft);border:1px solid var(--success)"></i>已背熟</span>
+              <span><i class="legend-dot" style="background:var(--surface-alt);border:1px solid var(--border)"></i>待背诵</span>
+            </div>
+          </aside>
+        </div>
+      `;
+
+      bindKpFilterEvents(root);
+      bindKpItemEvents(root);
+
+      const focusTa = document.getElementById('kpFocusDraft');
+      if (focusTa) {
+        autoResizeTextarea(focusTa);
+        focusTa.addEventListener('input', () => autoResizeTextarea(focusTa));
+      }
+
+      const prevBtn = document.getElementById('btnKpPrev');
+      if (prevBtn) {
+        prevBtn.addEventListener('click', () => {
+          if (state.kpIndex > 0) {
+            state.kpIndex--;
+            render();
+          }
+        });
+      }
+      const nextBtn = document.getElementById('btnKpNext');
+      if (nextBtn) {
+        nextBtn.addEventListener('click', () => {
+          if (state.kpIndex < filteredTopics.length - 1) {
+            state.kpIndex++;
+            render();
+          }
+        });
+      }
+      root.querySelectorAll('#kpSheetGrid [data-kpidx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.kpIndex = Number(btn.dataset.kpidx);
+          render();
+        });
+      });
+      return;
+    }
+
+    // List view (or when searching by keyword)
+    const grouped = new Map();
+    filteredTopics.forEach(({ chapTitle, topic: t }) => {
+      if (!grouped.has(chapTitle)) grouped.set(chapTitle, []);
+      grouped.get(chapTitle).push(t);
+    });
+
+    const blocksHtml = Array.from(grouped.entries())
+      .map(([chapTitle, topics]) => {
         const topicsHtml = topics
           .map((t) => {
             const mastered = store.kpMastered.includes(t.id);
             const checked = Boolean(state.kpChecked[t.id]);
             const draftVal = store.kpDrafts[t.id] || '';
+            const hasDraft = Boolean(draftVal.trim());
             const allQuotes = t.points.flatMap((p) => p.quotes);
-            const matchPct = checked ? calcReciteMatch(draftVal, allQuotes) : null;
-
-            const pointsHtml = t.points
-              .map((p) => {
-                const showQuotes = !state.kpReciteMode || checked;
-                return `
-              <div class="kp-point">
-                <div class="kp-point-label">${escapeHtml(p.label)}</div>
-                ${
-                  showQuotes
-                    ? p.quotes
-                        .map((q, qi) => {
-                          const qKey = `${t.id}_${p.label}_${qi}`;
-                          const rev = state.kpRevealedQuotes[qKey];
-                          return `
-                    <div class="kp-quote ${rev ? 'revealed' : ''}" data-qkey="${escapeHtml(qKey)}">
-                      ${q.page ? `<span class="kp-page">${escapeHtml(q.page)}</span>` : ''}
-                      <span class="kp-quote-text">${escapeHtml(q.text)}</span>
-                    </div>
-                  `;
-                        })
-                        .join('')
-                    : ''
-                }
-              </div>
-            `;
-              })
-              .join('');
-
-            const reciteBoxHtml = state.kpReciteMode
-              ? `
-              <div class="kp-recite-box">
-                <textarea class="sa-draft" style="margin-bottom:8px;" placeholder="根据上方分点提示，在此默写教材原文或核心要点..." data-kpdraft="${t.id}">${escapeHtml(draftVal)}</textarea>
-                <div class="kp-recite-actions">
-                  <button class="btn btn-sm btn-primary" data-kpcheck="${t.id}">
-                    ${checked ? '收起原文' : '核对原文'}
-                  </button>
-                  <button class="btn btn-sm" data-kpclear="${t.id}">清空重写</button>
-                  ${
-                    matchPct !== null
-                      ? `<span class="badge ${matchPct >= 60 ? 'badge-ok' : 'badge-warn'}">关键词重合度 ${matchPct}%</span>`
-                      : ''
-                  }
-                </div>
-              </div>
-            `
-              : '';
+            const matchPct = checked && hasDraft ? calcReciteMatch(draftVal, allQuotes) : null;
+            const showQuotes = !state.kpReciteMode || checked;
 
             return `
             <div class="kp-topic-card">
@@ -1256,14 +1417,30 @@
                 <div class="toolbar-group">
                   <span class="kp-topic-title">${escapeHtml(t.title)}</span>
                   ${t.priority ? '<span class="badge badge-priority">优先背诵</span>' : ''}
-                  ${mastered ? '<span class="badge badge-ok">已背熟</span>' : ''}
+                  ${mastered ? '<span class="badge badge-ok">✓ 已背熟</span>' : ''}
                 </div>
                 <button class="btn btn-sm ${mastered ? 'btn-accent' : ''}" data-kpmaster="${t.id}">
                   ${mastered ? '✓ 已背熟' : '标记已背'}
                 </button>
               </div>
-              ${pointsHtml}
-              ${reciteBoxHtml}
+              ${
+                state.kpReciteMode
+                  ? `
+                    <div class="kp-prompts-box" style="margin-bottom:10px;">
+                      ${renderKpPointsRich(t, false)}
+                    </div>
+                    <div class="sa-draft-wrap">
+                      <textarea class="sa-draft-clean kp-auto-ta" placeholder="根据上方分点提示，在此默写教材核心观点..." data-kpdraft="${t.id}">${escapeHtml(draftVal)}</textarea>
+                    </div>
+                    <div class="kp-recite-actions" style="margin-bottom:${showQuotes ? '10px' : '0'};">
+                      <button class="btn btn-sm btn-primary" data-kpcheck="${t.id}">${checked ? '收起原文' : '核对原文'}</button>
+                      ${hasDraft ? `<button class="btn btn-sm" data-kpclear="${t.id}">清空重写</button>` : ''}
+                      ${matchPct !== null ? `<span class="badge ${matchPct >= 55 ? 'badge-ok' : 'badge-warn'}">重合度 ${matchPct}%</span>` : ''}
+                    </div>
+                    ${showQuotes ? `<div class="sa-answer-rich">${renderKpPointsRich(t, true)}</div>` : ''}
+                  `
+                  : `<div class="sa-answer-rich" style="margin-top:6px;">${renderKpPointsRich(t, true)}</div>`
+              }
             </div>
           `;
           })
@@ -1271,7 +1448,7 @@
 
         return `
           <div class="kp-chapter-block">
-            <div class="kp-chapter-title">${escapeHtml(chap.title)}</div>
+            <div class="kp-chapter-title">${escapeHtml(chapTitle)}</div>
             ${topicsHtml}
           </div>
         `;
@@ -1279,34 +1456,32 @@
       .join('');
 
     root.innerHTML = `
-      <div class="card" style="margin-bottom:20px;">
-        <div class="kp-filters">
-          <select class="btn" id="kpChapSelect" style="max-width:260px;">${chapterOptions}</select>
-          <input type="text" class="search-input" id="kpSearchInput" placeholder="搜索教材原文关键词（如：扬弃、剩余价值、两个必然）..." value="${escapeHtml(state.kpSearch)}" />
-          <button class="toggle-chip ${state.kpPriorityOnly ? 'active' : ''}" id="btnKpPriority">只看【优先背诵】</button>
-          <button class="toggle-chip ${state.kpReciteMode ? 'active' : ''}" id="btnKpRecite">默写自测模式</button>
-          ${
-            !state.kpReciteMode
-              ? `<button class="toggle-chip ${state.kpMask ? 'active' : ''}" id="btnKpMask">背诵遮罩（点击原文显示）</button>`
-              : ''
-          }
-        </div>
-      </div>
+      ${filterBarHtml}
       <div class="${!state.kpReciteMode && state.kpMask ? 'blur-mask' : ''}">
-        ${blocksHtml || '<div class="card empty-state">没有找到匹配的教材重点。</div>'}
+        ${blocksHtml}
       </div>
     `;
 
+    bindKpFilterEvents(root);
+    bindKpItemEvents(root);
+    root.querySelectorAll('.kp-auto-ta').forEach((ta) => {
+      autoResizeTextarea(ta);
+      ta.addEventListener('input', () => autoResizeTextarea(ta));
+    });
+  }
+
+  function bindKpFilterEvents(root) {
     document.getElementById('kpChapSelect').addEventListener('change', (e) => {
       state.kpChapter = e.target.value;
+      state.kpIndex = 0;
       render();
     });
 
     const searchInput = document.getElementById('kpSearchInput');
     searchInput.addEventListener('input', (e) => {
       state.kpSearch = e.target.value;
+      state.kpIndex = 0;
       render();
-      // Restore focus after re-render
       const el = document.getElementById('kpSearchInput');
       if (el) {
         el.focus();
@@ -1314,8 +1489,16 @@
       }
     });
 
+    root.querySelectorAll('[data-kpview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.kpView = btn.dataset.kpview;
+        render();
+      });
+    });
+
     document.getElementById('btnKpPriority').addEventListener('click', () => {
       state.kpPriorityOnly = !state.kpPriorityOnly;
+      state.kpIndex = 0;
       render();
     });
 
@@ -1332,7 +1515,9 @@
         render();
       });
     }
+  }
 
+  function bindKpItemEvents(root) {
     root.querySelectorAll('[data-kpmaster]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.kpmaster;
@@ -1344,32 +1529,30 @@
       });
     });
 
-    if (state.kpReciteMode) {
-      root.querySelectorAll('[data-kpdraft]').forEach((ta) => {
-        ta.addEventListener('input', () => {
-          store.kpDrafts[ta.dataset.kpdraft] = ta.value;
-          saveStore();
-        });
+    root.querySelectorAll('[data-kpdraft]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        store.kpDrafts[ta.dataset.kpdraft] = ta.value;
+        saveStore();
       });
+    });
 
-      root.querySelectorAll('[data-kpcheck]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.kpcheck;
-          state.kpChecked[id] = !state.kpChecked[id];
-          render();
-        });
+    root.querySelectorAll('[data-kpcheck]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kpcheck;
+        state.kpChecked[id] = !state.kpChecked[id];
+        render();
       });
+    });
 
-      root.querySelectorAll('[data-kpclear]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.kpclear;
-          delete store.kpDrafts[id];
-          state.kpChecked[id] = false;
-          saveStore();
-          render();
-        });
+    root.querySelectorAll('[data-kpclear]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kpclear;
+        delete store.kpDrafts[id];
+        state.kpChecked[id] = false;
+        saveStore();
+        render();
       });
-    }
+    });
 
     if (!state.kpReciteMode && state.kpMask) {
       root.querySelectorAll('[data-qkey]').forEach((el) => {
