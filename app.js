@@ -110,6 +110,7 @@
     saIndex: 0,
     saShowDraft: false,
     saRevealed: {},
+    saUndoDrafts: {},
     // Keypoints state
     kpChapter: 'all',
     kpPriorityOnly: false,
@@ -120,6 +121,7 @@
     kpReciteMode: false,
     kpChecked: {},
     kpRevealedQuotes: {},
+    kpUndoDrafts: {},
     // Sync modal state
     syncOpen: false,
     syncStatus: null, // { ok: boolean, msg: string }
@@ -993,7 +995,13 @@
               ? `<div class="sa-draft-wrap">
                    <div class="sa-draft-label">
                      <span>✍ 默写草稿（自动保存，输入框随内容自动增高）</span>
-                     ${hasDraft ? `<button class="btn btn-sm btn-ghost" id="btnSaClearDraft">清空本框</button>` : ''}
+                     ${
+                       hasDraft
+                         ? `<button class="btn btn-sm btn-ghost" id="btnSaClearDraft">清空重写</button>`
+                         : state.saUndoDrafts[sa.id]
+                           ? `<button class="btn btn-sm btn-accent" id="btnSaUndoDraft">↩ 撤回清空</button>`
+                           : ''
+                     }
                    </div>
                    <textarea class="sa-draft-clean" id="saFocusDraft" placeholder="试着先写下核心分点，再点击下方“查看参考答案”对照..." data-sadraft="${sa.id}">${escapeHtml(draftVal)}</textarea>
                  </div>`
@@ -1049,9 +1057,24 @@
     const clrDraft = document.getElementById('btnSaClearDraft');
     if (clrDraft) {
       clrDraft.addEventListener('click', () => {
+        if (store.saDrafts[sa.id]) {
+          state.saUndoDrafts[sa.id] = store.saDrafts[sa.id];
+        }
         delete store.saDrafts[sa.id];
         saveStore();
         render();
+      });
+    }
+
+    const undoDraft = document.getElementById('btnSaUndoDraft');
+    if (undoDraft) {
+      undoDraft.addEventListener('click', () => {
+        if (state.saUndoDrafts[sa.id]) {
+          store.saDrafts[sa.id] = state.saUndoDrafts[sa.id];
+          delete state.saUndoDrafts[sa.id];
+          saveStore();
+          render();
+        }
       });
     }
 
@@ -1307,7 +1330,13 @@
                   <div class="sa-draft-wrap">
                     <div class="sa-draft-label">
                       <span>✍ 默写区（自动保存，输入框随内容自动增高）</span>
-                      ${hasDraft ? `<button class="btn btn-sm btn-ghost" data-kpclear="${t.id}">清空重写</button>` : ''}
+                      ${
+                        hasDraft
+                          ? `<button class="btn btn-sm btn-ghost" data-kpclear="${t.id}">清空重写</button>`
+                          : state.kpUndoDrafts[t.id]
+                            ? `<button class="btn btn-sm btn-accent" data-kpundo="${t.id}">↩ 撤回清空</button>`
+                            : ''
+                      }
                     </div>
                     <textarea class="sa-draft-clean kp-auto-ta" id="kpFocusDraft" placeholder="结合上方分点提示，试着默写教材核心观点..." data-kpdraft="${t.id}">${escapeHtml(draftVal)}</textarea>
                   </div>
@@ -1434,7 +1463,13 @@
                     </div>
                     <div class="kp-recite-actions" style="margin-bottom:${showQuotes ? '10px' : '0'};">
                       <button class="btn btn-sm btn-primary" data-kpcheck="${t.id}">${checked ? '收起原文' : '核对原文'}</button>
-                      ${hasDraft ? `<button class="btn btn-sm" data-kpclear="${t.id}">清空重写</button>` : ''}
+                      ${
+                        hasDraft
+                          ? `<button class="btn btn-sm" data-kpclear="${t.id}">清空重写</button>`
+                          : state.kpUndoDrafts[t.id]
+                            ? `<button class="btn btn-sm btn-accent" data-kpundo="${t.id}">↩ 撤回清空</button>`
+                            : ''
+                      }
                       ${matchPct !== null ? `<span class="badge ${matchPct >= 55 ? 'badge-ok' : 'badge-warn'}">重合度 ${matchPct}%</span>` : ''}
                     </div>
                     ${showQuotes ? `<div class="sa-answer-rich">${renderKpPointsRich(t, true)}</div>` : ''}
@@ -1547,10 +1582,25 @@
     root.querySelectorAll('[data-kpclear]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.kpclear;
+        if (store.kpDrafts[id]) {
+          state.kpUndoDrafts[id] = store.kpDrafts[id];
+        }
         delete store.kpDrafts[id];
         state.kpChecked[id] = false;
         saveStore();
         render();
+      });
+    });
+
+    root.querySelectorAll('[data-kpundo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kpundo;
+        if (state.kpUndoDrafts[id]) {
+          store.kpDrafts[id] = state.kpUndoDrafts[id];
+          delete state.kpUndoDrafts[id];
+          saveStore();
+          render();
+        }
       });
     });
 
