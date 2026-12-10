@@ -19,6 +19,8 @@
           history: parsed.history || {},
           wrongIds: parsed.wrongIds || [],
           favIds: parsed.favIds || [],
+          wrongAnswers: parsed.wrongAnswers || {},
+          lastWrongIndex: parsed.lastWrongIndex || { wrong: 0, fav: 0 },
           saMastered: parsed.saMastered || [],
           saDrafts: parsed.saDrafts || {},
           kpMastered: parsed.kpMastered || [],
@@ -34,6 +36,8 @@
       history: {},
       wrongIds: [],
       favIds: [],
+      wrongAnswers: {},
+      lastWrongIndex: { wrong: 0, fav: 0 },
       saMastered: [],
       saDrafts: {},
       kpMastered: [],
@@ -194,7 +198,15 @@
 
   function recordMcqResult(q, chosenLetter) {
     const isCorrect = chosenLetter === q.answer;
-    store.history[q.id] = { selected: chosenLetter, isCorrect };
+    const prev = store.history[q.id];
+    const prevAttempts = prev ? prev.attempts || 1 : 0;
+    const prevWrong = prev ? (prev.wrongCount !== undefined ? prev.wrongCount : prev.isCorrect ? 0 : 1) : 0;
+    store.history[q.id] = {
+      selected: chosenLetter,
+      isCorrect,
+      attempts: prevAttempts + 1,
+      wrongCount: prevWrong + (isCorrect ? 0 : 1)
+    };
     if (!isCorrect && !store.wrongIds.includes(q.id)) {
       store.wrongIds.push(q.id);
     }
@@ -216,12 +228,15 @@
   }
 
   function getStats() {
-    const doneCount = Object.keys(store.history).length;
-    const correctCount = Object.values(store.history).filter((x) => x.isCorrect).length;
+    const histVals = Object.values(store.history);
+    const doneCount = histVals.length;
+    const correctCount = histVals.filter((x) => x.isCorrect).length;
+    const totalAttempts = histVals.reduce((s, x) => s + (x.attempts || 1), 0);
     const acc = doneCount ? Math.round((correctCount / doneCount) * 100) : 0;
     return {
       doneCount,
       totalMcq: allMcqs.length,
+      totalAttempts,
       acc,
       wrongCount: store.wrongIds.length,
       favCount: store.favIds.length,
@@ -284,7 +299,7 @@
         <div class="stat-card">
           <div class="stat-label">单选刷题进度</div>
           <div class="stat-value">${st.doneCount} / ${st.totalMcq}</div>
-          <div class="stat-sub">累计正确率 ${st.acc}%</div>
+          <div class="stat-sub">累计做题 ${st.totalAttempts} 次 · 正确率 ${st.acc}%</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">错题本 / 收藏</div>
@@ -308,6 +323,12 @@
   function renderMcqCard(q, idx, total, chosen, showResult, onSelect, extraActionsHtml) {
     const isFav = store.favIds.includes(q.id);
     const isWrong = store.wrongIds.includes(q.id);
+    const rec = store.history[q.id];
+    const att = rec ? rec.attempts || 1 : 0;
+    const wc = rec ? (rec.wrongCount !== undefined ? rec.wrongCount : rec.isCorrect ? 0 : 1) : 0;
+    const attBadge = att
+      ? `<span class="badge ${wc > 0 ? 'badge-warn' : 'badge-ok'}">做过 ${att} 次${wc > 0 ? ` · 错 ${wc} 次` : ''}</span>`
+      : '';
     const answered = Boolean(chosen);
     const reveal = showResult && answered;
 
@@ -352,6 +373,7 @@
           <div class="toolbar-group">
             <span class="badge badge-chap">${escapeHtml(q.chapter)}</span>
             <span style="font-size:13px;color:var(--text-muted);font-weight:600;">第 ${idx + 1} / ${total} 题（原题 #${q.num}）</span>
+            ${attBadge}
             ${isWrong ? '<span class="badge badge-warn">在错题本中</span>' : ''}
           </div>
           <div class="toolbar-group">
@@ -772,9 +794,14 @@
       return;
     }
 
-    if (state.wrongIndex >= list.length) state.wrongIndex = 0;
+    const savedWIdx = store.lastWrongIndex?.[state.wrongSubTab];
+    if (typeof savedWIdx === 'number' && savedWIdx >= 0 && savedWIdx < list.length) {
+      state.wrongIndex = savedWIdx;
+    } else if (state.wrongIndex >= list.length) {
+      state.wrongIndex = 0;
+    }
     const q = list[state.wrongIndex];
-    const chosen = state.wrongAnswers[q.id];
+    const chosen = store.wrongAnswers[q.id];
     const extraBtn =
       state.wrongSubTab === 'wrong'
         ? `<button class="btn btn-sm" id="btnRemoveWrong">✓ 已掌握，移出错题本</button>`
@@ -782,7 +809,7 @@
 
     const sheetHtml = list
       .map((item, i) => {
-        const ans = state.wrongAnswers[item.id];
+        const ans = store.wrongAnswers[item.id];
         let cls = 'sheet-btn';
         if (i === state.wrongIndex) cls += ' current';
         if (ans) cls += ans === item.answer ? ' correct' : ' wrong';
@@ -799,6 +826,7 @@
         <aside class="card">
           <div class="card-header" style="margin-bottom:12px;">
             <div class="card-title" style="font-size:15px;">题目列表 (${list.length})</div>
+            <button class="btn btn-sm" id="btnRestartWrong">重刷本组</button>
           </div>
           <div class="sheet-grid" id="wrongSheet">${sheetHtml}</div>
         </aside>
@@ -809,7 +837,9 @@
 
     root.querySelectorAll('#optionsList [data-opt]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.wrongAnswers[q.id] = btn.dataset.opt;
+        const letter = btn.dataset.opt;
+        store.wrongAnswers[q.id] = letter;
+        recordMcqResult(q, letter);
         render();
       });
     });
@@ -818,20 +848,34 @@
     const remBtn = document.getElementById('btnRemoveWrong');
     if (remBtn) {
       remBtn.addEventListener('click', () => {
-        delete state.wrongAnswers[q.id];
+        delete store.wrongAnswers[q.id];
         removeWrong(q.id);
       });
     }
 
+    document.getElementById('btnRestartWrong').addEventListener('click', () => {
+      list.forEach((item) => {
+        delete store.wrongAnswers[item.id];
+      });
+      store.lastWrongIndex[state.wrongSubTab] = 0;
+      state.wrongIndex = 0;
+      saveStore();
+      render();
+    });
+
     document.getElementById('btnPrev').addEventListener('click', () => {
       if (state.wrongIndex > 0) {
         state.wrongIndex--;
+        store.lastWrongIndex[state.wrongSubTab] = state.wrongIndex;
+        saveStore();
         render();
       }
     });
     document.getElementById('btnNext').addEventListener('click', () => {
       if (state.wrongIndex < list.length - 1) {
         state.wrongIndex++;
+        store.lastWrongIndex[state.wrongSubTab] = state.wrongIndex;
+        saveStore();
         render();
       }
     });
@@ -839,6 +883,8 @@
     root.querySelectorAll('#wrongSheet [data-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.wrongIndex = Number(btn.dataset.idx);
+        store.lastWrongIndex[state.wrongSubTab] = state.wrongIndex;
+        saveStore();
         render();
       });
     });
@@ -1638,6 +1684,8 @@
       history: obj.history || {},
       wrongIds: Array.isArray(obj.wrongIds) ? obj.wrongIds : [],
       favIds: Array.isArray(obj.favIds) ? obj.favIds : [],
+      wrongAnswers: obj.wrongAnswers || {},
+      lastWrongIndex: obj.lastWrongIndex || { wrong: 0, fav: 0 },
       saMastered: Array.isArray(obj.saMastered) ? obj.saMastered : [],
       saDrafts: obj.saDrafts || {},
       kpMastered: Array.isArray(obj.kpMastered) ? obj.kpMastered : [],
@@ -1651,13 +1699,30 @@
     return Array.from(new Set([...(a || []), ...(b || [])]));
   }
 
+  function mergeHistoryEntries(localHist, incomingHist) {
+    const out = { ...(localHist || {}) };
+    Object.entries(incomingHist || {}).forEach(([id, inc]) => {
+      const loc = out[id];
+      if (!loc) {
+        out[id] = inc;
+        return;
+      }
+      const locAtt = loc.attempts || 1;
+      const incAtt = inc.attempts || 1;
+      out[id] = incAtt >= locAtt ? inc : loc;
+    });
+    return out;
+  }
+
   function applyImportedStore(incoming, mode, skipCloudPush) {
     if (mode === 'replace') {
       store = incoming;
     } else {
-      store.history = { ...store.history, ...incoming.history };
+      store.history = mergeHistoryEntries(store.history, incoming.history);
       store.wrongIds = mergeArrayUnique(store.wrongIds, incoming.wrongIds);
       store.favIds = mergeArrayUnique(store.favIds, incoming.favIds);
+      store.wrongAnswers = { ...store.wrongAnswers, ...(incoming.wrongAnswers || {}) };
+      store.lastWrongIndex = { ...store.lastWrongIndex, ...(incoming.lastWrongIndex || {}) };
       store.saMastered = mergeArrayUnique(store.saMastered, incoming.saMastered);
       store.kpMastered = mergeArrayUnique(store.kpMastered, incoming.kpMastered);
       store.saDrafts = { ...store.saDrafts, ...incoming.saDrafts };
@@ -1725,6 +1790,8 @@
             history: res.data.history || {},
             wrongIds: Array.isArray(res.data.wrongIds) ? res.data.wrongIds : [],
             favIds: Array.isArray(res.data.favIds) ? res.data.favIds : [],
+            wrongAnswers: res.data.wrongAnswers || {},
+            lastWrongIndex: res.data.lastWrongIndex || { wrong: 0, fav: 0 },
             saMastered: Array.isArray(res.data.saMastered) ? res.data.saMastered : [],
             saDrafts: res.data.saDrafts || {},
             kpMastered: Array.isArray(res.data.kpMastered) ? res.data.kpMastered : [],
