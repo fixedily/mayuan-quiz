@@ -25,6 +25,10 @@
           saDrafts: parsed.saDrafts || {},
           kpMastered: parsed.kpMastered || [],
           kpDrafts: parsed.kpDrafts || {},
+          examMastered: parsed.examMastered || [],
+          examDrafts: parsed.examDrafts || {},
+          lastExamId: parsed.lastExamId || (DATA.pastExams?.[0]?.id || ''),
+          lastExamIndex: parsed.lastExamIndex || {},
           lastChapterId: parsed.lastChapterId || 'all',
           lastIndexByChapter: parsed.lastIndexByChapter || {}
         };
@@ -42,6 +46,10 @@
       saDrafts: {},
       kpMastered: [],
       kpDrafts: {},
+      examMastered: [],
+      examDrafts: {},
+      lastExamId: DATA.pastExams?.[0]?.id || '',
+      lastExamIndex: {},
       lastChapterId: 'all',
       lastIndexByChapter: {}
     };
@@ -126,6 +134,11 @@
     kpChecked: {},
     kpRevealedQuotes: {},
     kpUndoDrafts: {},
+    // Past exams state
+    examView: 'focus', // focus | list
+    examShowDraft: false,
+    examRevealed: {},
+    examUndoDrafts: {},
     // Sync modal state
     syncOpen: false,
     syncStatus: null, // { ok: boolean, msg: string }
@@ -243,7 +256,9 @@
       saDone: store.saMastered.length,
       saTotal: DATA.shortAnswers.length,
       kpDone: store.kpMastered.length,
-      kpTotal: DATA.keyPoints.reduce((s, c) => s + c.topics.length, 0)
+      kpTotal: DATA.keyPoints.reduce((s, c) => s + c.topics.length, 0),
+      examDone: store.examMastered.length,
+      examTotal: (DATA.pastExams || []).reduce((s, e) => s + e.questions.length, 0)
     };
   }
 
@@ -254,6 +269,7 @@
       { id: 'mock', label: '模拟自测' },
       { id: 'wrong', label: '错题/收藏', count: st.wrongCount },
       { id: 'short', label: '简答题', count: `${st.saDone}/${st.saTotal}` },
+      { id: 'exams', label: '往年真题', count: `${st.examDone}/${st.examTotal}` },
       { id: 'keypoints', label: '教材重点', count: `${st.kpDone}/${st.kpTotal}` }
     ];
     const syncLabel = cloudCfg.room
@@ -1223,6 +1239,325 @@
     });
   }
 
+  // ================= TAB: PAST EXAMS =================
+  function formatMultilineHtml(text) {
+    return String(text || '')
+      .trim()
+      .split(/\n+/)
+      .map((line) => `<p>${escapeHtml(line.trim())}</p>`)
+      .join('');
+  }
+
+  function renderExamsTab(root) {
+    const papers = DATA.pastExams || [];
+    if (!papers.length) {
+      root.innerHTML = '<div class="card empty-state">暂无往年真题数据。</div>';
+      return;
+    }
+
+    const curPaper = papers.find((p) => p.id === store.lastExamId) || papers[0];
+    store.lastExamId = curPaper.id;
+    const list = curPaper.questions;
+
+    const papersHtml = papers
+      .map((p) => {
+        const done = p.questions.filter((q) => store.examMastered.includes(q.id)).length;
+        const pct = Math.round((done / p.questions.length) * 100);
+        return `
+          <button class="chapter-item ${p.id === curPaper.id ? 'active' : ''}" data-exampaper="${p.id}">
+            <div class="chapter-name">${escapeHtml(p.title)}</div>
+            <div class="chapter-meta">
+              <span>${escapeHtml(p.subtitle)}</span>
+              <span>已掌握 ${done}/${p.questions.length}</span>
+            </div>
+            <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+          </button>
+        `;
+      })
+      .join('');
+
+    const topBarHtml = `
+      <div class="card" style="margin-bottom:20px;">
+        <div class="card-header">
+          <div class="card-title">选择真题试卷</div>
+          <div class="toolbar-group">
+            <button class="toggle-chip ${state.examView === 'focus' ? 'active' : ''}" data-examview="focus">专注刷题</button>
+            <button class="toggle-chip ${state.examView === 'list' ? 'active' : ''}" data-examview="list">整卷浏览</button>
+            ${
+              state.examView === 'focus'
+                ? `<button class="toggle-chip ${state.examShowDraft ? 'active' : ''}" id="btnExamToggleDraft">✍ 默写区</button>`
+                : `<button class="btn btn-sm" id="btnExamRevealAll">全部展开答案</button>
+                   <button class="btn btn-sm" id="btnExamHideAll">全部收起答案</button>`
+            }
+          </div>
+        </div>
+        <div class="chapter-grid">${papersHtml}</div>
+      </div>
+    `;
+
+    if (state.examView === 'list') {
+      const listHtml = list
+        .map((q) => {
+          const done = store.examMastered.includes(q.id);
+          const rev = Boolean(state.examRevealed[q.id]);
+          const hasDraft = Boolean((store.examDrafts[q.id] || '').trim());
+          return `
+            <div class="sa-clean-card ${done ? 'is-done' : ''}">
+              <div class="sa-clean-head" style="margin-bottom:10px;">
+                <div class="toolbar-group">
+                  <span class="sa-num-pill">${q.num}</span>
+                  <span class="badge badge-chap">${escapeHtml(q.type)}</span>
+                  <span class="badge badge-priority">${escapeHtml(q.score)}</span>
+                  ${hasDraft ? '<span class="badge badge-chap">有笔记</span>' : ''}
+                </div>
+                <div class="toolbar-group">
+                  <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-exammaster="${q.id}">
+                    ${done ? '✓ 已掌握' : '标记掌握'}
+                  </button>
+                  <button class="btn btn-sm ${rev ? '' : 'btn-primary'}" data-examreveal="${q.id}">
+                    ${rev ? '收起答案' : '看答案'}
+                  </button>
+                </div>
+              </div>
+              ${
+                q.material
+                  ? `<div class="exam-material-box"><div class="exam-material-head">阅读材料</div><div class="exam-material-body">${formatMultilineHtml(q.material)}</div></div>`
+                  : ''
+              }
+              <div class="sa-focus-question" style="font-size:16px;margin-bottom:${rev ? '12px' : '0'};">${formatMultilineHtml(q.question)}</div>
+              ${rev ? `<div class="sa-answer-rich"><div class="sa-answer-head">参考答案</div>${formatSaAnswerHtml(q.answer)}</div>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+
+      root.innerHTML = topBarHtml + `<div class="sa-list">${listHtml}</div>`;
+      bindExamEvents(root, curPaper, list);
+      return;
+    }
+
+    // Focus view
+    let curIdx = store.lastExamIndex[curPaper.id];
+    if (typeof curIdx !== 'number' || curIdx < 0 || curIdx >= list.length) curIdx = 0;
+    const q = list[curIdx];
+    const done = store.examMastered.includes(q.id);
+    const rev = Boolean(state.examRevealed[q.id]);
+    const draftVal = store.examDrafts[q.id] || '';
+    const hasDraft = Boolean(draftVal.trim());
+    const matchPct = rev && hasDraft ? calcReciteMatch(draftVal, [{ text: q.answer }]) : null;
+
+    const sheetHtml = list
+      .map((item, i) => {
+        const isDone = store.examMastered.includes(item.id);
+        let cls = 'sheet-btn';
+        if (i === curIdx) cls += ' current';
+        if (isDone) cls += ' correct';
+        return `<button class="${cls}" data-examidx="${i}" title="${escapeHtml(item.type)}">${item.num}</button>`;
+      })
+      .join('');
+
+    root.innerHTML = `
+      ${topBarHtml}
+      <div class="quiz-layout">
+        <div class="card sa-focus-card">
+          <div class="quiz-toolbar">
+            <div class="toolbar-group">
+              <span class="badge badge-chap">${escapeHtml(q.type)}</span>
+              <span class="badge badge-priority">${escapeHtml(q.score)}</span>
+              <span style="font-size:13px;color:var(--text-muted);font-weight:600;">第 ${curIdx + 1} / ${list.length} 题</span>
+              ${done ? '<span class="badge badge-ok">✓ 已掌握</span>' : '<span class="badge badge-warn">待练习</span>'}
+              ${matchPct !== null ? `<span class="badge ${matchPct >= 55 ? 'badge-ok' : 'badge-warn'}">重合度 ${matchPct}%</span>` : ''}
+            </div>
+            <button class="btn btn-sm ${done ? 'btn-accent' : ''}" data-exammaster="${q.id}">
+              ${done ? '✓ 已掌握' : '标记已掌握'}
+            </button>
+          </div>
+
+          ${
+            q.material
+              ? `<div class="exam-material-box">
+                   <div class="exam-material-head">阅读材料</div>
+                   <div class="exam-material-body">${formatMultilineHtml(q.material)}</div>
+                 </div>`
+              : ''
+          }
+
+          <div class="sa-focus-question">${formatMultilineHtml(q.question)}</div>
+
+          ${
+            state.examShowDraft
+              ? `<div class="sa-draft-wrap">
+                   <div class="sa-draft-label">
+                     <span>✍ 答题草稿（自动保存，输入框随内容自动增高）</span>
+                     ${
+                       hasDraft
+                         ? `<button class="btn btn-sm btn-ghost" data-examclear="${q.id}">清空重写</button>`
+                         : state.examUndoDrafts[q.id]
+                           ? `<button class="btn btn-sm btn-accent" data-examundo="${q.id}">↩ 撤回清空</button>`
+                           : ''
+                     }
+                   </div>
+                   <textarea class="sa-draft-clean" id="examFocusDraft" placeholder="先尝试按真题分点作答，再查看参考答案对照..." data-examdraft="${q.id}">${escapeHtml(draftVal)}</textarea>
+                 </div>`
+              : hasDraft
+                ? `<div class="sa-draft-hint">你为本题写过作答笔记，点击右上角 <strong>✍ 默写区</strong> 可查看或继续编辑。</div>`
+                : ''
+          }
+
+          <div class="sa-answer-area">
+            ${
+              rev
+                ? `<div class="sa-answer-rich">
+                     <div class="sa-answer-head">参考答案</div>
+                     ${formatSaAnswerHtml(q.answer)}
+                   </div>`
+                : `<div class="sa-answer-placeholder" data-examreveal="${q.id}">
+                     <span>思考作答思路后，点击此处或下方按钮查看参考答案</span>
+                   </div>`
+            }
+          </div>
+
+          <div class="quiz-footer">
+            <div class="toolbar-group">
+              <button class="btn" id="btnExamPrev" ${curIdx === 0 ? 'disabled' : ''}>← 上一题</button>
+              <button class="btn btn-primary" data-examreveal="${q.id}">${rev ? '收起答案' : '查看参考答案'}</button>
+              <button class="btn" id="btnExamNext" ${curIdx >= list.length - 1 ? 'disabled' : ''}>下一题 →</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div class="card-title" style="font-size:15px;">试卷题号 (${list.length} 题)</div>
+          </div>
+          <div class="sheet-grid" id="examSheetGrid">${sheetHtml}</div>
+          <div class="sheet-legend">
+            <span><i class="legend-dot" style="background:var(--success-soft);border:1px solid var(--success)"></i>已掌握</span>
+            <span><i class="legend-dot" style="background:var(--surface-alt);border:1px solid var(--border)"></i>待练习</span>
+          </div>
+        </aside>
+      </div>
+    `;
+
+    bindExamEvents(root, curPaper, list);
+
+    const ta = document.getElementById('examFocusDraft');
+    if (ta) {
+      autoResizeTextarea(ta);
+      ta.addEventListener('input', () => autoResizeTextarea(ta));
+    }
+
+    const prevBtn = document.getElementById('btnExamPrev');
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        if (curIdx > 0) {
+          store.lastExamIndex[curPaper.id] = curIdx - 1;
+          saveStore();
+          render();
+        }
+      });
+    }
+    const nextBtn = document.getElementById('btnExamNext');
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        if (curIdx < list.length - 1) {
+          store.lastExamIndex[curPaper.id] = curIdx + 1;
+          saveStore();
+          render();
+        }
+      });
+    }
+    root.querySelectorAll('#examSheetGrid [data-examidx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        store.lastExamIndex[curPaper.id] = Number(btn.dataset.examidx);
+        saveStore();
+        render();
+      });
+    });
+  }
+
+  function bindExamEvents(root, curPaper, list) {
+    root.querySelectorAll('[data-exampaper]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        store.lastExamId = btn.dataset.exampaper;
+        saveStore();
+        render();
+      });
+    });
+    root.querySelectorAll('[data-examview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.examView = btn.dataset.examview;
+        render();
+      });
+    });
+    const toggleDraft = document.getElementById('btnExamToggleDraft');
+    if (toggleDraft) {
+      toggleDraft.addEventListener('click', () => {
+        state.examShowDraft = !state.examShowDraft;
+        render();
+      });
+    }
+    const revAll = document.getElementById('btnExamRevealAll');
+    if (revAll) {
+      revAll.addEventListener('click', () => {
+        list.forEach((q) => (state.examRevealed[q.id] = true));
+        render();
+      });
+    }
+    const hideAll = document.getElementById('btnExamHideAll');
+    if (hideAll) {
+      hideAll.addEventListener('click', () => {
+        list.forEach((q) => (state.examRevealed[q.id] = false));
+        render();
+      });
+    }
+    root.querySelectorAll('[data-examreveal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.examreveal;
+        state.examRevealed[id] = !state.examRevealed[id];
+        render();
+      });
+    });
+    root.querySelectorAll('[data-exammaster]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.exammaster;
+        const idx = store.examMastered.indexOf(id);
+        if (idx === -1) store.examMastered.push(id);
+        else store.examMastered.splice(idx, 1);
+        saveStore();
+        render();
+      });
+    });
+    root.querySelectorAll('[data-examdraft]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        store.examDrafts[ta.dataset.examdraft] = ta.value;
+        saveStore();
+      });
+    });
+    root.querySelectorAll('[data-examclear]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.examclear;
+        if (store.examDrafts[id]) {
+          state.examUndoDrafts[id] = store.examDrafts[id];
+        }
+        delete store.examDrafts[id];
+        saveStore();
+        render();
+      });
+    });
+    root.querySelectorAll('[data-examundo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.examundo;
+        if (state.examUndoDrafts[id]) {
+          store.examDrafts[id] = state.examUndoDrafts[id];
+          delete state.examUndoDrafts[id];
+          saveStore();
+          render();
+        }
+      });
+    });
+  }
+
   // ================= TAB 5: KEY POINTS =================
   function calcReciteMatch(draft, quotes) {
     const cleanDraft = (draft || '').replace(/[\s，。、；：！？“”"'（）()《》·]/g, '');
@@ -1690,6 +2025,10 @@
       saDrafts: obj.saDrafts || {},
       kpMastered: Array.isArray(obj.kpMastered) ? obj.kpMastered : [],
       kpDrafts: obj.kpDrafts || {},
+      examMastered: Array.isArray(obj.examMastered) ? obj.examMastered : [],
+      examDrafts: obj.examDrafts || {},
+      lastExamId: obj.lastExamId || (DATA.pastExams?.[0]?.id || ''),
+      lastExamIndex: obj.lastExamIndex || {},
       lastChapterId: obj.lastChapterId || 'all',
       lastIndexByChapter: obj.lastIndexByChapter || {}
     };
@@ -1725,12 +2064,15 @@
       store.lastWrongIndex = { ...store.lastWrongIndex, ...(incoming.lastWrongIndex || {}) };
       store.saMastered = mergeArrayUnique(store.saMastered, incoming.saMastered);
       store.kpMastered = mergeArrayUnique(store.kpMastered, incoming.kpMastered);
+      store.examMastered = mergeArrayUnique(store.examMastered, incoming.examMastered);
       store.saDrafts = { ...store.saDrafts, ...incoming.saDrafts };
       store.kpDrafts = { ...store.kpDrafts, ...incoming.kpDrafts };
+      store.examDrafts = { ...store.examDrafts, ...(incoming.examDrafts || {}) };
       if (!store.lastChapterId || store.lastChapterId === 'all') {
         store.lastChapterId = incoming.lastChapterId || 'all';
       }
       store.lastIndexByChapter = { ...store.lastIndexByChapter, ...incoming.lastIndexByChapter };
+      store.lastExamIndex = { ...store.lastExamIndex, ...(incoming.lastExamIndex || {}) };
     }
     saveStore(skipCloudPush);
     state.quizChapterId = store.lastChapterId || 'all';
@@ -1796,6 +2138,10 @@
             saDrafts: res.data.saDrafts || {},
             kpMastered: Array.isArray(res.data.kpMastered) ? res.data.kpMastered : [],
             kpDrafts: res.data.kpDrafts || {},
+            examMastered: Array.isArray(res.data.examMastered) ? res.data.examMastered : [],
+            examDrafts: res.data.examDrafts || {},
+            lastExamId: res.data.lastExamId || (DATA.pastExams?.[0]?.id || ''),
+            lastExamIndex: res.data.lastExamIndex || {},
             lastChapterId: res.data.lastChapterId || 'all',
             lastIndexByChapter: res.data.lastIndexByChapter || {}
           };
@@ -2078,6 +2424,7 @@
     else if (state.tab === 'mock') renderMockTab(root);
     else if (state.tab === 'wrong') renderWrongTab(root);
     else if (state.tab === 'short') renderShortTab(root);
+    else if (state.tab === 'exams') renderExamsTab(root);
     else if (state.tab === 'keypoints') renderKeyPointsTab(root);
   }
 

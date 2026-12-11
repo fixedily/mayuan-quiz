@@ -1134,3 +1134,33 @@ button {
   filter: none;
   user-select: text;
 }
+
+/* Past Exams */
+.exam-material-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.exam-material-head {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+
+.exam-material-body {
+  font-size: 14.5px;
+  line-height: 1.8;
+  color: var(--text-muted);
+}
+
+.exam-material-body p {
+  margin-bottom: 8px;
+}
+
+.exam-material-body p:last-child {
+  margin-bottom: 0;
+}
